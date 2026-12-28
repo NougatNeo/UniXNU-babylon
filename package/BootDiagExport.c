@@ -429,9 +429,6 @@ extern char native_als_pkt_log[640] __attribute__((weak_import));
 extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
 extern char native_qrtr_text[96] __attribute__((weak_import));
 extern volatile int32_t native_tftp_stats[8] __attribute__((weak_import));
-extern volatile int32_t native_fastrpc_stats[16] __attribute__((weak_import));
-extern char native_fastrpc_misses[192] __attribute__((weak_import));
-extern volatile int32_t native_als_hid_stats[8] __attribute__((weak_import));
 static int unixnu_als_diag SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
   const size_t cap = 2304u;
@@ -483,28 +480,6 @@ static int unixnu_als_diag SYSCTL_HANDLER_ARGS {
     const volatile int32_t *t = native_tftp_stats;
     int n = snprintf(text + at, cap - at, f_tftp,
                      t[0], t[1], t[2], t[3], t[4], t[5]);
-    if (n > 0) at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
-  }
-  if (&native_fastrpc_stats) {
-    static const char f_frpc[] BDE_DC =
-      "fastrpc: st=%d rv=%d cb=%d rx=%d flis=%d hit=%d miss=%d wr=%d dma=%x heap=%x up=%d def=%d tx=%d sc=%x h=%x ro=%d\n";
-    const volatile int32_t *f = native_fastrpc_stats;
-    int n = snprintf(text + at, cap - at, f_frpc,
-                     f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7],
-                     f[8], f[9], f[10], f[11], f[12], f[13], f[14], f[15]);
-    if (n > 0) at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
-  }
-  if (&native_fastrpc_misses && native_fastrpc_misses[0]) {
-    static const char f_fmiss[] BDE_DC = "fastrpc-miss: %.191s\n";
-    int n = snprintf(text + at, cap - at, f_fmiss, native_fastrpc_misses);
-    if (n > 0) at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
-  }
-  if (&native_als_hid_stats) {
-    static const char f_alshid[] BDE_DC =
-      "als-hid: st=%d in=%d tx=%d cp=%d ri=%d lux=%d us=%d\n";
-    const volatile int32_t *h = native_als_hid_stats;
-    int n = snprintf(text + at, cap - at, f_alshid,
-                     h[0], h[1], h[2], h[3], h[4], h[5], h[6]);
     if (n > 0) at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
   }
 #pragma clang diagnostic pop

@@ -1299,8 +1299,7 @@ sources += [KITS / name for name in ('SmmuBypass.h', 'AppsSmmuLock.h', 'UsbProbe
             'ShengDscPps.h', 'ShengDpu9Backend.cpp', 'ShengDp.cpp', 'ShengDp.h', 'ShengDpCore.h', 'ShengQmpDpTables.h',
             'ShengBattery.cpp', 'ShengBattmgr.c', 'ShengBattmgr.h', 'ShengAdc5Gen3.h', 'ShengChargeThermal.h',
             'QcomQrtr.h', 'QcomQrtr.c', 'ShengQrtr.c', 'QcomQshPb.h', 'QcomQshAls.h', 'ShengAls.c',
-            'QcomTftpQrtr.h', 'ShengTftp.c', 'QcomFastrpcProto.h', 'QcomFastrpcListener.h',
-            'ShengPenPower.h', 'TouchPen.h', 'TouchPenStroke.h')]
+            'QcomTftpQrtr.h', 'ShengTftp.c', 'QcomFastrpcProto.h', 'QcomFastrpcListener.h')]
 sources += [KITS / name for name in ('ShengAudioService.cpp', 'ShengAudioAbi.h', 'ShengAudioClient.h', 'ShengSpeakerEffects.h',
             'BabylonCamera.cpp', 'BabylonCameraAbi.h', 'BabylonCamCci.h', 'BabylonCamCore.h', 'BabylonCamL3.h', 'BabylonCamPower.h', 'BabylonCamSensors.h',
             'BabylonCamUvcBridge.h', 'BabylonColorAls.h', 'BabylonModem.cpp', 'BabylonModemProto.h', 'BabylonCellEth.h')]

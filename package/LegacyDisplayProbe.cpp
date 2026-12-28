@@ -611,7 +611,7 @@ extern "C" void native_legacy_outer_direct_set_fold_bypass(uint32_t bypass);
 extern "C" void native_legacy_direct_set_mirror_bypass(uint32_t bypass);
 extern "C" void sheng_dpu9_reset_layout(void);
 extern "C" volatile uint32_t native_legacy_panel_off;
-extern "C" { volatile uint32_t native_external_display_active = 0; }
+extern "C" volatile uint32_t native_external_display_active;
 
 static IOLock *gBabylonUlpsLock;
 static IOLock *gBabylonUlpsHwLock;
@@ -1484,7 +1484,6 @@ extern void sheng_board_clock_probe(void) __attribute__((weak_import));   // Boa
 extern void sheng_gpu_pool_probe(void) __attribute__((weak_import));      // GpuMemoryPool.cpp, before the GPU driver allocates
 extern void sheng_gpu_power_probe(void);
 extern "C" void sheng_video_probe(void) __attribute__((weak_import));
-extern "C" void sheng_camera_probe(void) __attribute__((weak_import));
 extern void sheng_wifi_probe(void);
 extern void sheng_bluetooth_probe(void) __attribute__((weak_import));
 extern void sheng_usb_probe(void) __attribute__((weak_import));
@@ -1642,7 +1641,6 @@ void native_legacy_display_late_probe(void) {
     if (sheng_gpu_pool_probe) sheng_gpu_pool_probe();
     sheng_gpu_power_probe();
     if (sheng_video_probe) sheng_video_probe();
-    if (sheng_camera_probe) sheng_camera_probe();
     native_touch_probe();
     sheng_wifi_probe();
     if (sheng_bluetooth_probe) sheng_bluetooth_probe();
@@ -1832,17 +1830,5 @@ extern "C" void sheng_wait_display_ready(uint32_t timeout_ms) {
         if (st >= 8u) return;
         IOSleep(10);
     }
-}
-// DPU 9.0 UBWC 4.0 direct-scanout hooks (GopFramebuffer PR #19): disabled while babylon runs dpu-scanout=0.
-bool native_dpu_ubwc_ready(void) { return false; }
-uint32_t native_dpu_ubwc_hbb(void) { return 15u; }
-void native_dpu_set_scanout_slot(unsigned, uint64_t) {}
-bool native_dpu_retain_ubwc_companion(uint64_t, IOMemoryDescriptor **out_comp,
-                                      uint32_t *, uint32_t *, uint32_t *, uint32_t *) {
-    if (out_comp) *out_comp = nullptr;
-    return false;
-}
-bool native_dpu_ubwc_companion_matches(uint64_t, const IOMemoryDescriptor *, bool cur_active) {
-    return !cur_active;
 }
 }

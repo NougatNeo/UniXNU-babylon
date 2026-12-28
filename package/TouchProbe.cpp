@@ -946,7 +946,9 @@ static void ftsTickleUserActivity() {
     static uint64_t lastActivityMs = 0;
     if (&native_legacy_panel_off && __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0) return;
     if (&sheng_system_sleeping && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0) return;
-    const uint64_t nowMs = penTicksToNs(mach_absolute_time()) / 1000000ull;
+    uint64_t nowNs = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);
+    const uint64_t nowMs = nowNs / 1000000ull;
     if (lastActivityMs && nowMs >= lastActivityMs && nowMs - lastActivityMs < 3000ull) return;
     if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
         lastActivityMs = nowMs ? nowMs : 1ull;

@@ -9,32 +9,25 @@ extern int  sheng_qrtr_register_port(uint32_t service, uint32_t instance, uint32
 extern void sheng_qrtr_set_data_hook(QcomQrtrReceive hook, void *context) __attribute__((weak_import));
 extern QcomQrtr *sheng_qrtr_handle(void) __attribute__((weak_import));
 
-extern int  sheng_sns_host_read(const char *path, uint8_t **out_buf, uint32_t *out_len) __attribute__((weak_import));
-extern int  sheng_sns_host_write(const char *path, const uint8_t *buf, uint32_t len) __attribute__((weak_import));
-extern void sheng_sns_host_free(uint8_t *buf) __attribute__((weak_import));
-
 volatile int32_t native_tftp_stats[8]; /* [0]attached, [1]rrq, [2]wrq, [3]served, [4]enoent, [5]rx_pkts */
 
 static QcomTftpServer gTftp;
 
 static int tftp_read_cb(void *ctx, const char *req_path, uint8_t **out_buf, uint32_t *out_len)
 {
-    (void)ctx;
-    if (!&sheng_sns_host_read) return -1;
-    return sheng_sns_host_read(req_path, out_buf, out_len);
+    (void)ctx; (void)req_path; (void)out_buf; (void)out_len;
+    return -1;
 }
 
 static int tftp_write_cb(void *ctx, const char *req_path, const uint8_t *buf, uint32_t len)
 {
-    (void)ctx;
-    if (!&sheng_sns_host_write) return -1;
-    return sheng_sns_host_write(req_path, buf, len);
+    (void)ctx; (void)req_path; (void)buf; (void)len;
+    return -1;
 }
 
 static void tftp_free_cb(void *ctx, uint8_t *buf)
 {
-    (void)ctx;
-    if (&sheng_sns_host_free) sheng_sns_host_free(buf);
+    (void)ctx; (void)buf;
 }
 
 static void tftp_sync_stats(void)

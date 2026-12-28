@@ -38,7 +38,6 @@ static const QcomPdDomain kDomainsAls[] = {
 extern void sheng_als_attach(void) __attribute__((weak_import));
 extern int sheng_als_enabled(void) __attribute__((weak_import));
 extern void sheng_tftp_attach(void) __attribute__((weak_import));
-extern void sheng_fastrpc_start(void) __attribute__((weak_import));
 
 static QcomQrtr gQrtr;
 static ShengAdspChannel *gChannel;
@@ -230,7 +229,6 @@ void sheng_qrtr_start(void)
     if (&sheng_als_attach) sheng_als_attach();
     if (&sheng_als_enabled && sheng_als_enabled()) {
         if (&sheng_tftp_attach) sheng_tftp_attach();
-        if (&sheng_fastrpc_start) sheng_fastrpc_start();
     }
     __atomic_store_n(&gQrtrReady, 1u, __ATOMIC_RELEASE);
     IORecursiveLockUnlock(lock);
