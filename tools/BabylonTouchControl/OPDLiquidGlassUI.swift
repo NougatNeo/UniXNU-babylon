@@ -19,7 +19,6 @@ let kCCGlassTint = Color.black.opacity(0.24)
 final class TouchControlStore: ObservableObject {
     let bridge = OPDTouchBridge()
     let unlockStore = OPDUnlockSettingsStore()
-    let fingerprintStore = OPDFingerprintStore()
 
     @Published var mode: UInt32 = 1
     @Published var modeSeq: UInt32 = 0
@@ -133,7 +132,6 @@ final class TouchControlStore: ObservableObject {
     }
 
     func stop() {
-        fingerprintStore.stop()
         bridge.stop()
     }
 

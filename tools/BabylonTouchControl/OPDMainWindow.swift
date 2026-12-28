@@ -23,7 +23,7 @@ enum OPDControlCenterSection: String, CaseIterable, Identifiable {
         case .overview: return "硬件总览"
         case .touch:    return "触控与手势"
         case .keyboard: return "虚拟键盘"
-        case .unlock:   return "触控与指纹解锁"
+        case .unlock:   return "锁屏与解锁"
         case .display:  return "显示与传感"
         case .power:    return "电源与系统"
         }
@@ -232,7 +232,7 @@ private final class OPDPersistentTabDetailViewController: NSViewController {
         case .keyboard:
             return NSHostingController(rootView: AnyView(OPDKeyboardSettingsView(store: store, kbd: kbd)))
         case .unlock:
-            return NSHostingController(rootView: AnyView(OPDUnlockSettingsPageView(unlockStore: store.unlockStore, fpStore: store.fingerprintStore)))
+            return NSHostingController(rootView: AnyView(OPDUnlockSettingsPageView(unlockStore: store.unlockStore)))
         case .display:
             return NSHostingController(rootView: AnyView(OPDDisplaySensorsSettingsView(store: store, telemetry: telemetry)))
         case .power:
@@ -335,7 +335,6 @@ final class OPDMainWindowController: NSObject, NSWindowDelegate, NSToolbarDelega
     }
 
     private func teardownWindow() {
-        store.fingerprintStore.stop()
         if let win = window {
             win.delegate = nil
             win.toolbar = nil

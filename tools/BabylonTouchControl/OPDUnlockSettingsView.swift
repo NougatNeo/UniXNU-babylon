@@ -556,10 +556,6 @@ final class OPDUnlockSettingsStore: ObservableObject {
     @Published var failCount: Int = 0
     @Published var cooldownRemaining: Int = 0
     @Published var forceNativePassword: Bool = false
-    @Published var fingerprintEnabled: Bool = false
-    @Published var fingerprintDbEnrolled: Bool = false
-    @Published var fingerprintAvailable: Bool = false
-    @Published var adminFpEnabled: Bool = false
     @Published var feedbackText: String = ""
     @Published var feedbackIsError: Bool = false
     @Published var busy: Bool = false
@@ -591,10 +587,6 @@ final class OPDUnlockSettingsStore: ObservableObject {
         failCount = (resp["failCount"] as? Int) ?? 0
         cooldownRemaining = (resp["cooldownRemaining"] as? Int) ?? 0
         forceNativePassword = (resp["forceNativePassword"] as? Bool) ?? false
-        fingerprintEnabled = (resp["fingerprintEnabled"] as? Bool) ?? false
-        fingerprintDbEnrolled = (resp["fingerprintDbEnrolled"] as? Bool) ?? false
-        fingerprintAvailable = (resp["fingerprintAvailable"] as? Bool) ?? false
-        adminFpEnabled = (resp["adminFpEnabled"] as? Bool) ?? false
     }
 
     func updatePrefs(defaultMode: String? = nil, handedness: String? = nil, hidePattern: Bool? = nil) {
@@ -769,119 +761,6 @@ final class OPDUnlockSettingsStore: ObservableObject {
         }
     }
 
-    func enableFingerprintUnlock(password: String, completion: @escaping (Bool, String) -> Void) {
-        let user = username.isEmpty ? "babylon" : username
-        busy = true
-        Task.detached(priority: .userInitiated) {
-            let resp = OPDUnlockDaemonClient.send([
-                "cmd": "enable_fingerprint",
-                "username": user,
-                "password": password,
-            ])
-            await MainActor.run {
-                self.busy = false
-                if (resp?["ok"] as? Bool) == true {
-                    self.apply(resp)
-                    self.feedbackIsError = false
-                    self.feedbackText = "已开启九宫格 / PIN 锁屏侧边指纹解锁"
-                    completion(true, self.feedbackText)
-                } else {
-                    let err = (resp?["error"] as? String) ?? "daemon_unreachable"
-                    let msg: String
-                    switch err {
-                    case "invalid_macos_password": msg = "系统登录密码不正确"
-                    case "fp_not_enrolled":        msg = "尚未录入侧边指纹，请先录入至少一枚指纹"
-                    case "fp_owner_mismatch":      msg = "指纹库归属账号与当前锁定账号不一致"
-                    case "fp_cli_missing":                     msg = "未检测到指纹底层工具（sheng-fp-cli）"
-                    case "vault_missing", "vault_uninitialized": msg = "请先配置九宫格手势或 PIN 密码"
-                    default:                                     msg = "开启失败：\(err)"
-                    }
-                    self.feedbackIsError = true
-                    self.feedbackText = msg
-                    completion(false, msg)
-                }
-            }
-        }
-    }
-
-    func disableFingerprintUnlock(completion: ((Bool, String) -> Void)? = nil) {
-        busy = true
-        Task.detached(priority: .userInitiated) {
-            let resp = OPDUnlockDaemonClient.send(["cmd": "disable_fingerprint"])
-            await MainActor.run {
-                self.busy = false
-                if (resp?["ok"] as? Bool) == true {
-                    self.apply(resp)
-                    self.feedbackIsError = false
-                    self.feedbackText = "已关闭锁屏侧边指纹解锁并擦除指纹解锁槽"
-                    completion?(true, self.feedbackText)
-                } else {
-                    let err = (resp?["error"] as? String) ?? "daemon_unreachable"
-                    let msg = "关闭失败：\(err)"
-                    self.feedbackIsError = true
-                    self.feedbackText = msg
-                    completion?(false, msg)
-                }
-            }
-        }
-    }
-
-    func enableAdminFingerprintAuth(password: String, completion: @escaping (Bool, String) -> Void) {
-        let user = username.isEmpty ? "babylon" : username
-        busy = true
-        Task.detached(priority: .userInitiated) {
-            let resp = OPDUnlockDaemonClient.send([
-                "cmd": "enable_admin_fp",
-                "username": user,
-                "password": password,
-            ])
-            await MainActor.run {
-                self.busy = false
-                if (resp?["ok"] as? Bool) == true {
-                    self.apply(resp)
-                    self.feedbackIsError = false
-                    self.feedbackText = "已开启系统管理员弹窗侧边指纹授权（已备份原厂 23 条 AuthDB 规则）"
-                    completion(true, self.feedbackText)
-                } else {
-                    let err = (resp?["error"] as? String) ?? "daemon_unreachable"
-                    let detail = (resp?["detail"] as? String) ?? ""
-                    let msg: String
-                    switch err {
-                    case "invalid_macos_password": msg = "系统登录密码不正确"
-                    case "not_admin":              msg = "当前账号不是系统管理员"
-                    case "enable_admin_fp_failed": msg = detail.isEmpty ? "开启失败：无法更新授权规则" : "开启失败：\(detail)"
-                    default:                       msg = "开启失败：\(err)"
-                    }
-                    self.feedbackIsError = true
-                    self.feedbackText = msg
-                    completion(false, msg)
-                }
-            }
-        }
-    }
-
-    func disableAdminFingerprintAuth(completion: ((Bool, String) -> Void)? = nil) {
-        busy = true
-        Task.detached(priority: .userInitiated) {
-            let resp = OPDUnlockDaemonClient.send(["cmd": "disable_admin_fp"])
-            await MainActor.run {
-                self.busy = false
-                if (resp?["ok"] as? Bool) == true {
-                    self.apply(resp)
-                    self.feedbackIsError = false
-                    self.feedbackText = "已关闭管理员弹窗指纹授权并还原原厂 23 条 AuthDB 规则"
-                    completion?(true, self.feedbackText)
-                } else {
-                    let err = (resp?["error"] as? String) ?? "daemon_unreachable"
-                    let detail = (resp?["detail"] as? String) ?? ""
-                    let msg = detail.isEmpty ? "关闭失败：\(err)" : "关闭失败：\(detail)"
-                    self.feedbackIsError = true
-                    self.feedbackText = msg
-                    completion?(false, msg)
-                }
-            }
-        }
-    }
 }
 
 // MARK: - Interactive 3x3 Pattern Recorder (for BabylonTouchControl Settings)
@@ -980,16 +859,37 @@ enum OPDUnlockEditorMode {
 @available(macOS 26.0, *)
 struct OPDUnlockSettingsPageView: View {
     @ObservedObject var unlockStore: OPDUnlockSettingsStore
-    @ObservedObject var fpStore: OPDFingerprintStore
     @State private var expanded: Bool = true
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                OPDFingerprintControlCard(
-                    fpStore: fpStore,
-                    unlockStore: unlockStore
-                )
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(kUnlockBlue.opacity(0.18))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "touchid")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(kUnlockBlue)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("原生 Touch ID 与锁屏键盘")
+                            .font(.subheadline.weight(.semibold))
+                        Text("侧边指纹已接入 macOS 原生触控 ID（锁屏解锁、系统授权与终端 sudo）；锁屏界面连按 2 下音量键可呼出原生屏幕键盘，解锁后自动收起。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Button("系统设置") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Touch-ID-Settings.extension") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .controlSize(.small)
+                }
+                .padding(14)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
                 OPDUnlockControlCard(
                     unlockStore: unlockStore,
@@ -998,13 +898,13 @@ struct OPDUnlockSettingsPageView: View {
                 )
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("侧边指纹 + 苹果菜单「锁定屏幕」/ Ctrl+Cmd+Q 自动联动", systemImage: "checkmark.shield.fill")
+                    Label("可选：3×3 九宫格 / 大按钮 PIN 锁屏", systemImage: "checkmark.shield.fill")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text("侧边 FPC1020 指纹统一在此管理，支持终端 sudo 验证与 3×3 九宫格 / PIN 锁屏快速解锁（独立使用 root 0600 密钥加密，不绕过系统密码强制锁定与冷却保护）。")
+                    Text("开启自定义 PIN / 九宫格锁屏会替换原生锁屏界面（从而覆盖原生锁屏 Touch ID）；推荐日常保持关闭，直接使用原生 Touch ID + 双击音量键锁屏键盘。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text("当前绑定账号：\(unlockStore.username) · 锁屏守护：/var/run/org.unixnu.babylonunlock.sock · 指纹守护：/var/run/org.unixnu.sheng-fingerprint.sock")
+                    Text("当前绑定账号：\(unlockStore.username) · 锁屏守护：/var/run/org.unixnu.babylonunlock.sock")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
@@ -1014,452 +914,7 @@ struct OPDUnlockSettingsPageView: View {
         }
         .onAppear {
             unlockStore.refresh()
-            fpStore.refresh()
         }
-        .onDisappear {
-            fpStore.stop()
-        }
-    }
-}
-
-@available(macOS 26.0, *)
-struct OPDFingerprintControlCard: View {
-    @ObservedObject var fpStore: OPDFingerprintStore
-    @ObservedObject var unlockStore: OPDUnlockSettingsStore
-
-    private enum FpAuthDrawerMode {
-        case none
-        case enableLockFp
-    }
-
-    @State private var fpDrawerMode: FpAuthDrawerMode = .none
-    @State private var lockFpPassword: String = ""
-    @State private var renamingId: String? = nil
-    @State private var renameDraft: String = ""
-    @State private var pendingDeleteId: String? = nil
-    @State private var localMsg: String = ""
-    @State private var localErr: Bool = false
-
-    private var headerActive: Bool {
-        fpStore.daemonReachable && fpStore.hasEnrolledFingerprints &&
-            (fpStore.sudoEnabled || unlockStore.fingerprintEnabled)
-    }
-
-    private var subtitleText: String {
-        if !fpStore.daemonReachable { return "指纹系统服务未连接" }
-        let countStr = "已录入 \(fpStore.fingerprints.count)/\(OPDFingerprintStore.maxFingerprints) 枚"
-        var modes: [String] = []
-        if fpStore.sudoEnabled { modes.append("sudo") }
-        if unlockStore.fingerprintEnabled { modes.append("锁屏解锁") }
-        if modes.isEmpty { return "\(countStr) · 未开启验证" }
-        return "\(countStr) · 已开启 \(modes.joined(separator: " / "))"
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            // Header
-            HStack(spacing: 8) {
-                ZStack {
-                    Circle()
-                        .fill(headerActive ? Color.white : Color.white.opacity(0.18))
-                        .frame(width: 32, height: 32)
-                    Image(systemName: "touchid")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(headerActive ? kUnlockBlue : Color.white.opacity(0.92))
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("侧边指纹（FPC1020）")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.28), radius: 2, y: 0.5)
-                    Text(subtitleText)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(headerActive ? 0.92 : 0.72))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-
-                Button {
-                    localMsg = ""
-                    localErr = false
-                    fpStore.enroll {
-                        unlockStore.refresh()
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: fpStore.isEnrolling ? "waveform.circle.fill" : "plus.circle.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(fpStore.isEnrolling ? "录入中…" : "录入指纹")
-                            .font(.system(size: 10.5, weight: .semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(
-                        (fpStore.isBusy || fpStore.fingerprints.count >= OPDFingerprintStore.maxFingerprints || !fpStore.daemonReachable)
-                            ? Color.white.opacity(0.16)
-                            : kUnlockBlue.opacity(0.88),
-                        in: Capsule()
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(fpStore.isBusy || fpStore.fingerprints.count >= OPDFingerprintStore.maxFingerprints || !fpStore.daemonReachable)
-                .help("录入新的侧边指纹（最多 5 枚）")
-
-                Button {
-                    localMsg = ""
-                    localErr = false
-                    fpStore.refresh()
-                    unlockStore.refresh()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(fpStore.isBusy ? 0.40 : 0.86))
-                        .frame(width: 28, height: 28)
-                        .background(Color.white.opacity(0.14), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(fpStore.isBusy)
-                .help("刷新指纹列表与状态")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-
-            Rectangle()
-                .fill(Color.white.opacity(0.18))
-                .frame(height: 0.75)
-                .padding(.horizontal, 12)
-
-            VStack(alignment: .leading, spacing: 10) {
-                // Live enrollment ring (strictly visible ONLY while actively enrolling)
-                if fpStore.isEnrolling {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            Circle()
-                                .stroke(Color.white.opacity(0.16), lineWidth: 4.5)
-                                .frame(width: 44, height: 44)
-                            Circle()
-                                .trim(from: 0, to: CGFloat(max(0.05, fpStore.enrollProgress)))
-                                .stroke(kUnlockBlue, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
-                                .rotationEffect(.degrees(-90))
-                                .frame(width: 44, height: 44)
-                                .animation(.easeOut(duration: 0.18), value: fpStore.enrollProgress)
-                            Text("\(Int(round(fpStore.enrollProgress * 100)))%")
-                                .font(.system(size: 11, weight: .bold).monospacedDigit())
-                                .foregroundStyle(.white)
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("正在录入侧边指纹")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.white)
-                            Text(fpStore.statusText)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.84))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(10)
-                    .background(kUnlockBlue.opacity(0.18), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(kUnlockBlue.opacity(0.45), lineWidth: 1)
-                    )
-                }
-
-                // Switch 1: sudo terminal fingerprint auth
-                HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("sudo 终端指纹验证")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.95))
-                        Text("终端执行 sudo 时轻触右侧电源键指纹即可通过授权")
-                            .font(.system(size: 10, weight: .regular))
-                            .foregroundStyle(.white.opacity(0.65))
-                    }
-                    Spacer()
-                    Toggle("", isOn: Binding(
-                        get: { fpStore.sudoEnabled },
-                        set: { wantOn in
-                            localMsg = ""
-                            localErr = false
-                            fpStore.setSudoEnabled(wantOn)
-                        }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .disabled(fpStore.isBusy || !fpStore.daemonReachable)
-                }
-
-                // Switch 2: Pattern / PIN lock screen fingerprint unlock
-                HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("九宫格 / PIN 锁屏指纹解锁")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.95))
-                        Text(unlockStore.fingerprintEnabled && !unlockStore.authdbEnabled
-                             ? "已加密指纹解锁槽（请同时开启下方「启用大按钮 PIN / 九宫格手势锁屏」）"
-                             : "在九宫格或 PIN 锁屏界面轻触电源键侧边指纹直接解锁")
-                            .font(.system(size: 10, weight: .regular))
-                            .foregroundStyle(
-                                (unlockStore.fingerprintEnabled && !unlockStore.authdbEnabled)
-                                    ? Color.orange.opacity(0.95)
-                                    : Color.white.opacity(0.65)
-                            )
-                    }
-                    Spacer()
-                    Toggle("", isOn: Binding(
-                        get: { unlockStore.fingerprintEnabled },
-                        set: { wantOn in
-                            localMsg = ""
-                            localErr = false
-                            if !wantOn {
-                                fpDrawerMode = .none
-                                lockFpPassword = ""
-                                unlockStore.disableFingerprintUnlock()
-                            } else if !fpStore.hasEnrolledFingerprints {
-                                localErr = true
-                                localMsg = "请先点击右上角「录入指纹」录入至少一枚侧边指纹"
-                            } else if !unlockStore.daemonReachable {
-                                localErr = true
-                                localMsg = "触控解锁守护服务未连接（babylon-unlockd）"
-                            } else if !unlockStore.pinEnabled && !unlockStore.patternEnabled {
-                                localErr = true
-                                localMsg = "请先在下方设置九宫格手势或 PIN 密码，再开启锁屏指纹解锁"
-                            } else {
-                                lockFpPassword = ""
-                                fpDrawerMode = .enableLockFp
-                            }
-                        }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .disabled(unlockStore.busy || fpStore.isEnrolling)
-                }
-
-                // Inline macOS password verification drawer (for Lock FP)
-                if fpDrawerMode != .none {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("校验系统登录密码以开启锁屏侧边指纹解锁")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.92))
-                        SecureField("输入 \(unlockStore.username) 系统登录密码", text: $lockFpPassword)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-                        HStack(spacing: 8) {
-                            Button("取消") {
-                                fpDrawerMode = .none
-                                lockFpPassword = ""
-                                localMsg = ""
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.82))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.14), in: Capsule())
-
-                            Spacer()
-
-                            Button(unlockStore.busy ? "校验中…" : "确认开启") {
-                                guard !lockFpPassword.isEmpty else {
-                                    localErr = true
-                                    localMsg = "请先输入当前系统登录密码"
-                                    return
-                                }
-                                let pw = lockFpPassword
-                                let done: (Bool, String) -> Void = { ok, msg in
-                                    if ok {
-                                        fpDrawerMode = .none
-                                        lockFpPassword = ""
-                                        localErr = false
-                                        localMsg = msg
-                                    } else {
-                                        localErr = true
-                                        localMsg = msg
-                                    }
-                                }
-                                unlockStore.enableFingerprintUnlock(password: pw, completion: done)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(unlockStore.busy)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(kUnlockBlue)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
-                            .background(Color.white, in: Capsule())
-                        }
-                    }
-                    .padding(10)
-                    .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-
-                // Enrolled Fingerprints List
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("已录入指纹（\(fpStore.fingerprints.count)/\(OPDFingerprintStore.maxFingerprints)）")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.80))
-                        Spacer()
-                    }
-
-                    if fpStore.fingerprints.isEmpty {
-                        Text(fpStore.daemonReachable
-                             ? "暂未录入指纹，点击右上角「录入指纹」开始（最多 5 枚）"
-                             : "未检测到指纹守护进程（org.unixnu.sheng-fingerprint）")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.62))
-                            .padding(.vertical, 6)
-                            .padding(.horizontal, 10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    } else {
-                        ForEach(fpStore.fingerprints) { fp in
-                            fingerprintRow(fp)
-                        }
-                    }
-                }
-
-                // Status feedback line
-                let bannerText = !localMsg.isEmpty ? localMsg : (fpStore.isEnrolling ? "" : fpStore.statusText)
-                let bannerIsErr = !localMsg.isEmpty ? localErr : fpStore.statusIsError
-                if !bannerText.isEmpty {
-                    HStack(spacing: 5) {
-                        Image(systemName: bannerIsErr ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(bannerIsErr ? .orange : .green)
-                        Text(bannerText)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.88))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-        }
-        .background(Color(white: 0.14, opacity: 0.88), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .glassEffect(.clear.tint(kUnlockGlassTint), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .environment(\.colorScheme, .dark)
-    }
-
-    @ViewBuilder
-    private func fingerprintRow(_ fp: OPDFingerprintItem) -> some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 8) {
-                Image(systemName: "touchid")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(kUnlockBlue)
-                    .frame(width: 24, height: 24)
-                    .background(Color.white.opacity(0.12), in: Circle())
-
-                if renamingId == fp.id {
-                    TextField("输入指纹名称", text: $renameDraft)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 7))
-
-                    Button("保存") {
-                        let draft = renameDraft
-                        renamingId = nil
-                        localMsg = ""
-                        fpStore.rename(fid: fp.id, name: draft)
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(kUnlockBlue)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.white, in: Capsule())
-
-                    Button("取消") {
-                        renamingId = nil
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.78))
-                } else {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(fp.name)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.95))
-                            .lineLimit(1)
-                        Text("ID #\(fp.id)")
-                            .font(.system(size: 9.5, weight: .regular).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.55))
-                    }
-                    Spacer()
-
-                    if pendingDeleteId == fp.id {
-                        Button("确认删除") {
-                            pendingDeleteId = nil
-                            localMsg = ""
-                            fpStore.delete(fid: fp.id) {
-                                if !fpStore.hasEnrolledFingerprints && unlockStore.fingerprintEnabled {
-                                    unlockStore.disableFingerprintUnlock()
-                                } else {
-                                    unlockStore.refresh()
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.red.opacity(0.85), in: Capsule())
-
-                        Button("取消") {
-                            pendingDeleteId = nil
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.78))
-                    } else {
-                        Button {
-                            pendingDeleteId = nil
-                            renamingId = fp.id
-                            renameDraft = fp.name
-                        } label: {
-                            Image(systemName: "pencil")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.80))
-                                .frame(width: 26, height: 24)
-                                .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(fpStore.isBusy)
-                        .help("重命名指纹")
-
-                        Button {
-                            renamingId = nil
-                            pendingDeleteId = fp.id
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(Color.red.opacity(0.88))
-                                .frame(width: 26, height: 24)
-                                .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 7))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(fpStore.isBusy)
-                        .help("删除指纹")
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
