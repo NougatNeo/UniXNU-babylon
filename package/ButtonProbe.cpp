@@ -203,12 +203,17 @@ void buttonsThread(void *, wait_result_t) {
     // macOS loginwindow ignores a power button press shorter than its 350 ms debounce; hold a brief tap to 420 ms so a short press sleeps.
     uint64_t powerHoldUntil = 0, powerHoldDelta = 0;
     nanoseconds_to_absolutetime(420ull * NSEC_PER_MSEC, &powerHoldDelta);
+    uint64_t wakePressMs = 0;   // the last press that lit the screen
 #endif
     for (;;) {
         uint32_t mask = pressed();
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
         const bool physicalPower = (mask & kReportPower) != 0;
+        uint64_t nowNs = 0;
+        absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);
+        const uint64_t nowMs = nowNs / NSEC_PER_MSEC;
         if (__atomic_exchange_n(&gWakeUserActive, 0, __ATOMIC_ACQ_REL)) {
+            wakePressMs = nowMs;
             if (babylon_ulps_wake_active) babylon_ulps_wake_active();
             if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
                 babylon_root_report_user_input(root);
@@ -225,9 +230,15 @@ void buttonsThread(void *, wait_result_t) {
 #endif
         }
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
-        if (!swallow && physicalPower && !(last & kReportPower) &&
-            &native_legacy_panel_off &&
-            __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0u) {
+        const bool newPress = !swallow && physicalPower && !(last & kReportPower);
+        const bool panelOff = &native_legacy_panel_off && __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0u;
+        if (newPress && !panelOff && sheng_sleep_power_repress(wakePressMs, nowMs)) {
+            swallow = 1;
+            __atomic_store_n(&gSwallowPower, 1, __ATOMIC_RELEASE);
+            mask &= ~kReportPower;
+            powerHoldUntil = 0;
+        } else if (newPress && panelOff) {
+            wakePressMs = nowMs;
             swallow = 1;
             __atomic_store_n(&gSwallowPower, 1, __ATOMIC_RELEASE);
             mask &= ~kReportPower;

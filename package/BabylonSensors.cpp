@@ -32,8 +32,11 @@ void sheng_fw_close(void *handle);
 typedef void (*ShengQrtrClientRx)(void *context, uint32_t src_node, uint32_t src_port,
                                   const uint8_t *data, uint32_t length);
 int  sheng_qrtr_bind_port(uint32_t port, ShengQrtrClientRx rx, void *context);
+int  sheng_qrtr_rebind_port(uint32_t old_port, uint32_t new_port, ShengQrtrClientRx rx, void *context);
 int  sheng_qrtr_send_data(uint32_t from_port, uint32_t dst_node, uint32_t dst_port,
                           const uint8_t *data, uint32_t length);
+int  sheng_qrtr_send_resume_tx(uint32_t local_port, uint32_t dst_node, uint32_t dst_port);
+int  sheng_qrtr_send_del_client(uint32_t local_port);
 int  sheng_qrtr_find_service(uint32_t service, uint32_t *out_node, uint32_t *out_port,
                              uint32_t *out_inst);
 
@@ -348,11 +351,14 @@ struct SensorState {
     SnsIndEvent indEvs[8];
 
     // QMI SNS_CLIENT_SVC state
+    volatile uint32_t snsClientPort;
     uint16_t snsTxn;
     uint32_t snsRespOk;
     uint32_t snsRespErr;
     uint32_t snsIndCnt;
     uint32_t snsAccelHz;
+    uint32_t wakeRecoveries;
+    uint32_t wakePortRotations;
     SnsSlot  slots[kKindCount];
 
     // Orientation state
@@ -1263,8 +1269,9 @@ static bool sendSnsQmi(uint32_t qlen) {
     if (!gSns || !qlen) return false;
     const uint32_t node = __atomic_load_n(&gSns->snsNode, __ATOMIC_ACQUIRE);
     const uint32_t port = __atomic_load_n(&gSns->snsPort, __ATOMIC_ACQUIRE);
-    if (!node || !port) return false;
-    return sheng_qrtr_send_data(kSnsClientPort, node, port, gSns->qmiTxBuf, qlen) == 0;
+    const uint32_t cli  = __atomic_load_n(&gSns->snsClientPort, __ATOMIC_ACQUIRE);
+    if (!node || !port || !cli) return false;
+    return sheng_qrtr_send_data(cli, node, port, gSns->qmiTxBuf, qlen) == 0;
 }
 
 static bool snsSetStream(uint32_t kind, bool enable, uint32_t hz) {
@@ -1584,6 +1591,7 @@ extern "C" void babylon_sensors_start(void) {
     gSns->attachRc         = 0;
     gSns->lastSmmuFsr      = 0u;
     gSns->pubOrient        = -1;
+    gSns->snsClientPort    = kSnsClientPort;
     gSns->snsAccelHz       = 10u;
     gSns->activeAlsKind    = -1;
     gSns->activeAlsSecKind = -1;
@@ -1705,10 +1713,10 @@ static void wakeResumeWorker(void *, wait_result_t) {
             if (!gSns->slots[kind].found) return;
             if (!snsSetStreamPaced(kind, true, hz, 6u, true)) ++failures;
         };
-        want(kKindDevOrient, 0u);
-        want(kKindAccel, gSns->snsAccelHz);
         if (gSns->activeAlsKind >= 0) want(static_cast<uint32_t>(gSns->activeAlsKind), 0u);
         if (gSns->activeAlsSecKind >= 0) want(static_cast<uint32_t>(gSns->activeAlsSecKind), 0u);
+        want(kKindDevOrient, 0u);
+        want(kKindAccel, gSns->snsAccelHz);
         for (uint32_t i = 0u; i < 4u; ++i) want(kCctKinds[i], 0u);
 
         if (__atomic_load_n(&gSns->sleeping, __ATOMIC_ACQUIRE) != 0u) return failures;
@@ -1738,32 +1746,70 @@ static void wakeResumeWorker(void *, wait_result_t) {
         if (__atomic_load_n(&gSns->sleeping, __ATOMIC_ACQUIRE) != 0u) break;
 
         const uint32_t indBefore = __atomic_load_n(&gSns->snsIndCnt, __ATOMIC_ACQUIRE);
+        {
+            const uint32_t curPort = __atomic_load_n(&gSns->snsClientPort, __ATOMIC_ACQUIRE);
+            const uint32_t sNode   = __atomic_load_n(&gSns->snsNode, __ATOMIC_ACQUIRE);
+            const uint32_t sPort   = __atomic_load_n(&gSns->snsPort, __ATOMIC_ACQUIRE);
+            if (curPort && sNode && sPort) {
+                (void)sheng_qrtr_send_resume_tx(curPort, sNode, sPort);
+                IOSleep(15);
+            }
+        }
         const uint32_t fail1 = resubscribeAll(false);
         SNS_LOG("babylon-sns: wake refresh done (fail=%u ind=%u)\n", fail1, indBefore);
 
-        // Self-healing check: accel streams continuously when awake; if zero indications arrive
-        // within 1.5s after wake, refresh QRTR service binding and force-refresh fold + stream subscriptions.
-        bool wokeClean = true;
-        for (uint32_t step = 0u; step < 15u; ++step) {
-            IOSleep(100);
-            if (__atomic_load_n(&gSns->sleeping, __ATOMIC_ACQUIRE) != 0u) {
-                wokeClean = false;
-                break;
+        auto waitIndAdvance = [&](uint32_t steps) -> bool {
+            for (uint32_t step = 0u; step < steps; ++step) {
+                IOSleep(100);
+                if (__atomic_load_n(&gSns->sleeping, __ATOMIC_ACQUIRE) != 0u) return false;
+                if (__atomic_load_n(&gSns->snsIndCnt, __ATOMIC_ACQUIRE) != indBefore) return true;
             }
-            if (__atomic_load_n(&gSns->snsIndCnt, __ATOMIC_ACQUIRE) != indBefore) break;
-        }
-        if (wokeClean && __atomic_load_n(&gSns->snsIndCnt, __ATOMIC_ACQUIRE) == indBefore) {
+            return __atomic_load_n(&gSns->snsIndCnt, __ATOMIC_ACQUIRE) != indBefore;
+        };
+
+        // Stage 1 self-healing: accel streams continuously when awake; if zero indications arrive
+        // within 1.5s after wake, refresh QRTR service binding, send RESUME_TX, and force-refresh streams.
+        if (!waitIndAdvance(15u) && __atomic_load_n(&gSns->sleeping, __ATOMIC_ACQUIRE) == 0u) {
+            gSns->wakeRecoveries++;
             uint32_t node = 0u, port = 0u, inst = 0u;
             if (sheng_qrtr_find_service(kQmiSvcSnsClient, &node, &port, &inst) == 0 && node && port) {
                 __atomic_store_n(&gSns->snsNode, node, __ATOMIC_RELEASE);
                 __atomic_store_n(&gSns->snsPort, port, __ATOMIC_RELEASE);
                 __atomic_store_n(&gSns->snsInst, inst, __ATOMIC_RELEASE);
             }
+            const uint32_t curPort = __atomic_load_n(&gSns->snsClientPort, __ATOMIC_ACQUIRE);
+            const uint32_t sNode   = __atomic_load_n(&gSns->snsNode, __ATOMIC_ACQUIRE);
+            const uint32_t sPort   = __atomic_load_n(&gSns->snsPort, __ATOMIC_ACQUIRE);
+            if (curPort && sNode && sPort) {
+                (void)sheng_qrtr_send_resume_tx(curPort, sNode, sPort);
+                IOSleep(30);
+            }
             const uint32_t fail2 = resubscribeAll(true);
-            SNS_LOG("babylon-sns: wake stall recovery pass (fail=%u ind=%u node=%u port=0x%x)\n",
-                    fail2, __atomic_load_n(&gSns->snsIndCnt, __ATOMIC_ACQUIRE),
-                    __atomic_load_n(&gSns->snsNode, __ATOMIC_ACQUIRE),
-                    __atomic_load_n(&gSns->snsPort, __ATOMIC_ACQUIRE));
+            SNS_LOG("babylon-sns: wake stall stage1 (fail=%u ind=%u node=%u port=0x%x cli=0x%x)\n",
+                    fail2, __atomic_load_n(&gSns->snsIndCnt, __ATOMIC_ACQUIRE), sNode, sPort, curPort);
+
+            // Stage 2 self-healing: if the ADSP SNS_CLIENT_SVC session or QRTR flow-control window
+            // for curPort is permanently wedged (0 indications after stage 1), send DEL_CLIENT and
+            // rotate to a fresh QRTR client port (0x4201..0x420e) to open a brand-new QMI handle.
+            if (!waitIndAdvance(15u) && __atomic_load_n(&gSns->sleeping, __ATOMIC_ACQUIRE) == 0u) {
+                const uint32_t oldPort = __atomic_load_n(&gSns->snsClientPort, __ATOMIC_ACQUIRE);
+                const uint32_t newPort = (oldPort >= (kSnsClientPort + 13u) || oldPort < kSnsClientPort)
+                                             ? kSnsClientPort
+                                             : (oldPort + 1u);
+                (void)sheng_qrtr_send_del_client(oldPort);
+                IOSleep(30);
+                if (sheng_qrtr_rebind_port(oldPort, newPort, snsQrtrRxCb, nullptr) == 0) {
+                    __atomic_store_n(&gSns->snsClientPort, newPort, __ATOMIC_RELEASE);
+                    gSns->wakePortRotations++;
+                }
+                IOSleep(40);
+                const uint32_t fail3 = resubscribeAll(false);
+                (void)waitIndAdvance(10u);
+                SNS_LOG("babylon-sns: wake stall stage2 port 0x%x->0x%x (fail=%u ind=%u resp=%u/%u)\n",
+                        oldPort, __atomic_load_n(&gSns->snsClientPort, __ATOMIC_ACQUIRE),
+                        fail3, __atomic_load_n(&gSns->snsIndCnt, __ATOMIC_ACQUIRE),
+                        gSns->snsRespOk, gSns->snsRespErr);
+            }
         }
     }
     if (gSns) {
@@ -1812,6 +1858,9 @@ extern "C" void babylon_sensors_set_sleep(int sleeping) {
                     stopIfActive(kCctKinds[i]);
                 }
             }
+            // Brief drain so ADSP processes the disable requests and returns QMI_RESP
+            // before APPS enters PSCI power-down (prevents sleep-boundary flow-control stalls).
+            IOSleep(35);
             // Keep hinge_angle, fold_status & digital_hall_switch active during sleep.
         }
     } else {
@@ -1852,7 +1901,7 @@ extern "C" int babylon_sensors_format_diag(char *buf, size_t cap) {
 
     static const char kFmtSns1[] SNS_DC =
         "sns: frpc=%u attached=%u sid=%u sidPos=%u rmid=%u rc=%d smmu=0x%x(cb%u,fsr=0x%x) "
-        "qrtr=%u sns0x190=%u:0x%x reg=%lluB reqs=%u opens=%u miss=%u ind=%u\n";
+        "qrtr=%u sns0x190=%u:0x%x cli=0x%x reg=%lluB reqs=%u opens=%u miss=%u ind=%u resp=%u/%u rec=%u/%u\n";
     static const char kFmtSns2[] SNS_DC =
         "sns-apps: stats=%u(smiss=%u) dirs=%u(r=%u) wr=%u unsup=%u(0x%llx) rd=%u(%uB)\n"
         "sns-trace: %s\n"
@@ -1869,8 +1918,10 @@ extern "C" int babylon_sensors_format_diag(char *buf, size_t cap) {
                  gSns->attachRmid, gSns->attachRc,
                  gSns->smmuRoutedMask, gSns->smmuBank, liveFsr != 0xffffffffu ? liveFsr : gSns->lastSmmuFsr,
                  gSns->qrtrBound, gSns->snsNode, gSns->snsPort,
+                 __atomic_load_n(&gSns->snsClientPort, __ATOMIC_ACQUIRE),
                  static_cast<unsigned long long>(gSns->regBlobSize),
-                 gSns->frpcReqsServed, gSns->frpcOpens, gSns->frpcOpenFails, gSns->snsIndCnt),
+                 gSns->frpcReqsServed, gSns->frpcOpens, gSns->frpcOpenFails, gSns->snsIndCnt,
+                 gSns->snsRespOk, gSns->snsRespErr, gSns->wakeRecoveries, gSns->wakePortRotations),
         cap - off));
     if (off + 1u < cap) {
         off += static_cast<size_t>(clampSnprintfLen(

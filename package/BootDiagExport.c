@@ -602,7 +602,7 @@ extern volatile uint32_t babylon_fold_closed __attribute__((weak_import));
 extern volatile uint32_t babylon_fold_events __attribute__((weak_import));
 extern volatile uint32_t babylon_fold_gpio __attribute__((weak_import));
 extern volatile uint32_t babylon_active_display __attribute__((weak_import));
-extern volatile uint32_t babylon_sec_touch_stats[8] __attribute__((weak_import));
+extern volatile uint32_t babylon_sec_touch_stats[9] __attribute__((weak_import));
 extern volatile uint32_t babylon_wl2866d_stats[8] __attribute__((weak_import));
 extern volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
 extern int babylon_set_active_display(uint32_t mode) __attribute__((weak_import));
@@ -648,7 +648,7 @@ static int unixnu_babylon_diag SYSCTL_HANDLER_ARGS {
       "outer-pipe: p%u=%x@%x/%x p%u=%x setup=%x d1tot=%x mode=%u\n"
       "wl2866d: st=%d id=%02x en=%02x->%02x cfg=%x err=%x\n"
       "fold: closed=%u events=%u gpio17=%x pins 86=%x 87=%x 133=%x 178=%x 186=%x\n"
-      "sec-touch: st=%d id=%04x fw=%04x frames=%u ev=%u err=%u last=%u,%u\n"
+      "sec-touch: st=%d id=%04x fw=%04x frames=%u ev=%u err=%u last=%u,%u lost=%u\n"
       "audio: st=%d dsp=%d amp=%d/%d/%d/%d\n"
       "bl: st=%d dbv=%d fail=%d err=%d ok=%d\n";
   int n = snprintf(text + at, sizeof text - at, f_cc,
@@ -684,17 +684,18 @@ static int unixnu_babylon_diag SYSCTL_HANDLER_ARGS {
                  &babylon_fold_gpio ? babylon_fold_gpio : (s ? s[56] : 0u),
                  s ? s[57] : 0u, s ? s[58] : 0u, s ? s[59] : 0u, s ? s[60] : 0u, s ? s[61] : 0u,
                  t ? (int)t[0] : 0, t ? t[1] : 0u, t ? t[2] : 0u, t ? t[3] : 0u,
-                 t ? t[4] : 0u, t ? t[5] : 0u, t ? t[6] : 0u, t ? t[7] : 0u,
+                 t ? t[4] : 0u, t ? t[5] : 0u, t ? t[6] : 0u, t ? t[7] : 0u, t ? t[8] : 0u,
                  a ? a[0] : 0, a ? a[1] : 0, a ? a[2] : 0, a ? a[3] : 0, a ? a[4] : 0, a ? a[5] : 0,
                  bl ? bl[0] : 0, bl ? bl[2] : 0, bl ? bl[5] : 0, bl ? bl[9] : 0, bl ? bl[15] : 0);
     if (n > 0) at += (size_t)n < sizeof text - at ? (size_t)n : sizeof text - at - 1;
   }
   if (&native_qrtr_stats && at + 1 < sizeof text) {
-    static const char f_qrtr[] BDE_DC = "qrtr: st=%d node=%d rx=%d/%d tx=%d/%d svcs=%d [%s]\n";
+    static const char f_qrtr[] BDE_DC = "qrtr: st=%d node=%d rx=%d/%d tx=%d/%d res=%d/%d svcs=%d [%s]\n";
     int qn = snprintf(text + at, sizeof text - at, f_qrtr,
                       native_qrtr_stats[0], native_qrtr_stats[8],
                       native_qrtr_stats[1], native_qrtr_stats[2],
                       native_qrtr_stats[4], native_qrtr_stats[5],
+                      native_qrtr_stats[14], native_qrtr_stats[15],
                       native_qrtr_stats[9],
                       &native_qrtr_text ? native_qrtr_text : "");
     if (qn > 0) at += (size_t)qn < sizeof text - at ? (size_t)qn : sizeof text - at - 1;
@@ -1822,6 +1823,7 @@ extern volatile uint32_t sheng_edge_cross_type_steals[2] __attribute__((weak_imp
 extern volatile uint32_t sheng_edge_idle_beside_excess[2] __attribute__((weak_import));
 extern volatile int32_t sheng_sleep_stats[8] __attribute__((weak_import));
 extern volatile int32_t native_buttons_stats[10] __attribute__((weak_import));
+extern volatile uint32_t babylon_unfold_stats[2] __attribute__((weak_import));
 extern unsigned sheng_thermal_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
 
 // Live read-only display/GPU telemetry snapshot for SSH 120 Hz A/B benchmarking without rebooting into linux-log.
@@ -2001,6 +2003,10 @@ static int unixnu_disp_diag SYSCTL_HANDLER_ARGS {
     const volatile int32_t *bs = &native_buttons_stats ? native_buttons_stats : NULL;
     DD_PUT(f_slp, sheng_sleep_stats[0], sheng_sleep_stats[1], sheng_sleep_stats[2], sheng_sleep_stats[3],
            sheng_sleep_stats[6], sheng_sleep_stats[7], bs ? bs[0] : 0, bs ? bs[1] : 0, bs ? bs[2] : 0);
+    if (&babylon_unfold_stats) {
+      static const char f_fld[] BL_DC_STR = "[unfold] unplug_ms=%u unlit=%u\n";
+      DD_PUT(f_fld, babylon_unfold_stats[0], babylon_unfold_stats[1]);
+    }
   }
   if (&armcpu_sleep_deep && armcpu_sleep_deep[0] != 0u) {
     static const char f_sdp[] BL_DC_STR =

@@ -121,7 +121,7 @@ final class OPDUnlockDaemonClient {
         guard let h = loginFrameworkHandle, let ptr = dlsym(h, "SACLockScreenImmediate") else { return nil }
         return unsafeBitCast(ptr, to: SACVoidFn.self)
     }()
-    typealias MKBIntFn = @convention(c) () -> Int32
+    typealias MKBIntFn = @convention(c) (CFDictionary?) -> Int32
     private static let mkbFrameworkHandle: UnsafeMutableRawPointer? =
         dlopen("/System/Library/PrivateFrameworks/MobileKeyBag.framework/MobileKeyBag", RTLD_LAZY)
     private static let mkbScreenLockEnabledFn: MKBIntFn? = {
@@ -131,7 +131,7 @@ final class OPDUnlockDaemonClient {
 
     static func isMkbScreenLockEnabled() -> Bool {
         guard let fn = mkbScreenLockEnabledFn else { return true }
-        return fn() != 0
+        return fn(nil) != 0
     }
 
     static func setCachedAuthDBEnabled(_ enabled: Bool) {

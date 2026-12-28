@@ -88,6 +88,8 @@ static void counters(void)
     native_qrtr_stats[8] = gQrtr.hello_received ? (int32_t)gQrtr.remote_node : -1;
     native_qrtr_stats[9] = (int32_t)gQrtr.remote_count;
     native_qrtr_stats[12] = (int32_t)gQrtr.rx_unrouted;
+    native_qrtr_stats[14] = (int32_t)gQrtr.resumes_sent;
+    native_qrtr_stats[15] = (int32_t)gQrtr.resumes_pending_dropped;
     if (gQrtr.hello_received && native_qrtr_stats[0] == 2) native_qrtr_stats[0] = 3;
     unsigned at = 0;
     const unsigned cap = sizeof native_qrtr_text;
@@ -215,4 +217,58 @@ int sheng_qrtr_find_service(uint32_t service, uint32_t *out_node, uint32_t *out_
     }
     IORecursiveLockUnlock(lock);
     return idx >= 0 ? 0 : -1;
+}
+
+int sheng_qrtr_send_resume_tx(uint32_t local_port, uint32_t dst_node, uint32_t dst_port)
+{
+    if (!__atomic_load_n(&gQrtrReady, __ATOMIC_ACQUIRE) || !gChannel) return -1;
+    IORecursiveLock *lock = get_qrtr_lock();
+    IORecursiveLockLock(lock);
+    const int rc = qcom_qrtr_send_resume_tx(&gQrtr, local_port, dst_node, dst_port);
+    counters();
+    IORecursiveLockUnlock(lock);
+    return rc;
+}
+
+int sheng_qrtr_send_del_client(uint32_t local_port)
+{
+    if (!__atomic_load_n(&gQrtrReady, __ATOMIC_ACQUIRE) || !gChannel) return -1;
+    IORecursiveLock *lock = get_qrtr_lock();
+    IORecursiveLockLock(lock);
+    const int rc = qcom_qrtr_send_del_client(&gQrtr, local_port);
+    counters();
+    IORecursiveLockUnlock(lock);
+    return rc;
+}
+
+int sheng_qrtr_rebind_port(uint32_t old_port, uint32_t new_port, ShengQrtrClientRx rx, void *context)
+{
+    if (!new_port || new_port == QCOM_QRTR_PORT_CTRL || !rx) return -1;
+    IORecursiveLock *lock = get_qrtr_lock();
+    IORecursiveLockLock(lock);
+    ShengQrtrClientSlot *slot = NULL;
+    for (uint32_t i = 0; i < gClientSlotCount; ++i) {
+        if (gClientSlots[i].port == old_port) {slot = &gClientSlots[i]; break;}
+    }
+    if (!slot) {
+        for (uint32_t i = 0; i < gClientSlotCount; ++i) {
+            if (gClientSlots[i].port == new_port) {slot = &gClientSlots[i]; break;}
+        }
+    }
+    if (!slot) {
+        if (gClientSlotCount >= QCOM_QRTR_MAX_LOCAL) {
+            IORecursiveLockUnlock(lock);
+            return -1;
+        }
+        slot = &gClientSlots[gClientSlotCount++];
+    }
+    slot->port = new_port;
+    slot->rx = rx;
+    slot->context = context;
+    int rc = 0;
+    if (__atomic_load_n(&gQrtrReady, __ATOMIC_ACQUIRE)) {
+        rc = qcom_qrtr_rebind_client(&gQrtr, old_port, new_port, client_trampoline, slot);
+    }
+    IORecursiveLockUnlock(lock);
+    return rc;
 }

@@ -186,6 +186,7 @@ class BabylonAlsService : public IOHIDEventService {
     UInt32              _reportIntervalUs;
     uint32_t            _lastSeq;
     uint64_t            _lastDispatchMs;
+    volatile uint32_t   _forceDispatch;
     bool                _sentInitial;
 
     static void onPollTimer(OSObject *owner, IOTimerEventSource *sender);
@@ -193,6 +194,7 @@ class BabylonAlsService : public IOHIDEventService {
     void stopPollTimer();
 
 public:
+    void triggerImmediateDispatch();
     bool init(OSDictionary *properties = nullptr) APPLE_KEXT_OVERRIDE;
     void free() APPLE_KEXT_OVERRIDE;
     bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
@@ -221,6 +223,8 @@ protected:
 #define super IOHIDEventService
 OSDefineMetaClassAndStructors(BabylonAlsService, IOHIDEventService)
 
+static BabylonAlsService *volatile gAlsService = nullptr;
+
 bool BabylonAlsService::init(OSDictionary *properties) {
     if (!super::init(properties)) return false;
     _usagePairs       = nullptr;
@@ -231,6 +235,7 @@ bool BabylonAlsService::init(OSDictionary *properties) {
     _reportIntervalUs = kDefaultReportUs;
     _lastSeq          = 0u;
     _lastDispatchMs   = 0ULL;
+    _forceDispatch    = 0u;
     _sentInitial      = false;
     return true;
 }
@@ -303,6 +308,7 @@ bool BabylonAlsService::start(IOService *provider) {
     if (wl) {
         _pollTimer = IOTimerEventSource::timerEventSource(this, &BabylonAlsService::onPollTimer);
         if (_pollTimer && wl->addEventSource(_pollTimer) == kIOReturnSuccess) {
+            __atomic_store_n(&gAlsService, this, __ATOMIC_RELEASE);
             _pollTimer->setTimeoutMS(250u);
         } else {
             OSSafeReleaseNULL(_pollTimer);
@@ -314,6 +320,7 @@ bool BabylonAlsService::start(IOService *provider) {
 }
 
 void BabylonAlsService::stopPollTimer() {
+    __atomic_store_n(&gAlsService, nullptr, __ATOMIC_RELEASE);
     if (_pollTimer) {
         _pollTimer->cancelTimeout();
         if (IOWorkLoop *wl = getWorkLoop()) {
@@ -344,6 +351,11 @@ UInt32 BabylonAlsService::getLocationID() { return 5u; }
 UInt32 BabylonAlsService::getVendorID() { return 0u; }
 UInt32 BabylonAlsService::getProductID() { return 0u; }
 
+void BabylonAlsService::triggerImmediateDispatch() {
+    __atomic_store_n(&_forceDispatch, 1u, __ATOMIC_RELEASE);
+    if (_pollTimer) _pollTimer->setTimeoutMS(1u);
+}
+
 IOReturn BabylonAlsService::setProperties(OSObject *properties) {
     if (OSDictionary *dict = OSDynamicCast(OSDictionary, properties)) {
         if (OSNumber *ri = OSDynamicCast(OSNumber, dict->getObject("ReportInterval"))) {
@@ -352,6 +364,7 @@ IOReturn BabylonAlsService::setProperties(OSObject *properties) {
             if (us > kMaxReportUs) us = kMaxReportUs;
             _reportIntervalUs = us;
             setNumberProp(this, "ReportInterval", _reportIntervalUs);
+            triggerImmediateDispatch();
         }
     }
     (void)super::setProperties(properties);
@@ -366,6 +379,7 @@ IOReturn BabylonAlsService::setSystemProperties(OSDictionary *properties) {
             if (us > kMaxReportUs) us = kMaxReportUs;
             _reportIntervalUs = us;
             setNumberProp(this, "ReportInterval", _reportIntervalUs);
+            triggerImmediateDispatch();
         }
     }
     return super::setSystemProperties(properties);
@@ -408,9 +422,10 @@ void BabylonAlsService::pollAndDispatch() {
     queryCurrentColorAls(luxMilli, cctK, seq, live);
 
     const uint64_t tMs = nowMs();
+    const bool forced = __atomic_exchange_n(&_forceDispatch, 0u, __ATOMIC_ACQ_REL) != 0u;
     const bool heartbeat = !_sentInitial ||
                            (tMs >= _lastDispatchMs && (tMs - _lastDispatchMs) >= kHidHeartbeatMs);
-    if (!_sentInitial || (live && seq != _lastSeq) || heartbeat) {
+    if (!_sentInitial || forced || (live && seq != _lastSeq) || heartbeat) {
         const uint32_t luxInt = (luxMilli + 500u) / 1000u;
         setNumberProp(this, "CurrentLux", luxInt);
         IOHIDEvent *ev = buildColorAlsEvent(mach_absolute_time(), luxMilli, cctK);
@@ -422,6 +437,12 @@ void BabylonAlsService::pollAndDispatch() {
             _lastSeq        = seq;
             _lastDispatchMs = tMs;
         }
+    }
+}
+
+extern "C" void babylon_als_service_wake(void) {
+    if (BabylonAlsService *svc = __atomic_load_n(&gAlsService, __ATOMIC_ACQUIRE)) {
+        svc->triggerImmediateDispatch();
     }
 }
 

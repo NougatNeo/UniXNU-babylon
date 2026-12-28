@@ -69,4 +69,12 @@ static inline bool lid_backlight_wake_ready(bool counted, uint32_t frames_at_wak
     return (uint32_t)(frames_now - frames_at_wake) >= LID_BACKLIGHT_WAKE_FRAMES || ms_since_wake >= LID_BACKLIGHT_WAKE_TIMEOUT_MS;
 }
 
+// Whether the outer display may be unplugged after an unfold: grace_us after ready_us and once the inner display shows a picture, or
+// LID_INNER_LIT_TIMEOUT_US after ready_us.
+#define LID_INNER_LIT_TIMEOUT_US 10000000ull
+static inline bool lid_outer_unplug_ready(uint64_t now_us, uint64_t ready_us, uint64_t grace_us, bool inner_lit)
+{
+    return now_us >= ready_us + (inner_lit ? grace_us : LID_INNER_LIT_TIMEOUT_US);
+}
+
 #endif

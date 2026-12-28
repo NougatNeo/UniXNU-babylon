@@ -125,8 +125,21 @@ static void without_frame_counts(void)
     CHECK(lid_backlight_wake_ready(false, 0, 0, LID_BACKLIGHT_WAKE_BLIND_MS));
 }
 
+// Unfolded, the outer display is unplugged once the inner one shows a picture. Without a display WindowServer made a virtual one and
+// moved every window to it: 8 s to a picture after a 5 h sleep.
+static void outer_unplug_waits_for_inner(void)
+{
+    const uint64_t t = 1000000;
+    CHECK(!lid_outer_unplug_ready(t + 149999, t, 150000, true));
+    CHECK(lid_outer_unplug_ready(t + 150000, t, 150000, true));
+    CHECK(!lid_outer_unplug_ready(t + 150000, t, 150000, false));
+    CHECK(!lid_outer_unplug_ready(t + 8300000, t, 150000, false));   // the captured case
+    CHECK(lid_outer_unplug_ready(t + LID_INNER_LIT_TIMEOUT_US, t, 150000, false));   // never lit: unplugged all the same
+}
+
 int main(void)
 {
+    outer_unplug_waits_for_inner();
     open_at_start_is_not_told();
     each_change_is_told_once();
     closed_at_start_is_told();

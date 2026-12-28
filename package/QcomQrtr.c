@@ -79,6 +79,77 @@ int qcom_qrtr_add_client(QcomQrtr *q, uint32_t port, QcomQrtrReceive receive, vo
     return 0;
 }
 
+int qcom_qrtr_rebind_client(QcomQrtr *q, uint32_t old_port, uint32_t new_port, QcomQrtrReceive receive, void *context)
+{
+    if (!new_port || new_port == QCOM_QRTR_PORT_CTRL || !receive) return -1;
+    for (uint32_t i = 0; i < q->local_count; ++i) {
+        if (q->local[i].port == new_port && q->local[i].service) return -1;
+    }
+    for (uint32_t i = 0; i < q->local_count; ++i) {
+        if (q->local[i].port == old_port && !q->local[i].service) {
+            q->local[i].port = new_port;
+            q->local[i].receive = receive;
+            q->local[i].context = context;
+            return 0;
+        }
+    }
+    return qcom_qrtr_add_client(q, new_port, receive, context);
+}
+
+static void queue_pending_resume(QcomQrtr *q, uint32_t local_port, uint32_t dst_node, uint32_t dst_port)
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        if (q->pending_resume[i].valid &&
+            q->pending_resume[i].local_port == local_port &&
+            q->pending_resume[i].dst_node == dst_node &&
+            q->pending_resume[i].dst_port == dst_port) return;
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        if (!q->pending_resume[i].valid) {
+            q->pending_resume[i].local_port = local_port;
+            q->pending_resume[i].dst_node = dst_node;
+            q->pending_resume[i].dst_port = dst_port;
+            q->pending_resume[i].valid = 1;
+            return;
+        }
+    }
+    q->resumes_pending_dropped++;
+}
+
+int qcom_qrtr_send_resume_tx(QcomQrtr *q, uint32_t local_port, uint32_t dst_node, uint32_t dst_port)
+{
+    if (!q || !local_port || !dst_node || !dst_port) return -1;
+    uint8_t pkt[CTRL_BYTES] = {0};
+    put32(pkt, QCOM_QRTR_RESUME_TX);
+    put32(pkt + 4, q->local_node);
+    put32(pkt + 8, local_port);
+    if (emit(q, QCOM_QRTR_RESUME_TX, local_port, dst_node, dst_port, pkt, sizeof pkt)) return -1;
+    q->resumes_sent++;
+    return 0;
+}
+
+int qcom_qrtr_send_del_client(QcomQrtr *q, uint32_t local_port)
+{
+    if (!q || !local_port || local_port == QCOM_QRTR_PORT_CTRL) return -1;
+    const uint32_t words[4] = {q->local_node, local_port, 0, 0};
+    return control(q, QCOM_QRTR_DEL_CLIENT, words);
+}
+
+void qcom_qrtr_flush_resumes(QcomQrtr *q)
+{
+    if (!q) return;
+    for (unsigned i = 0; i < 4; ++i) {
+        if (!q->pending_resume[i].valid) continue;
+        if (qcom_qrtr_send_resume_tx(q, q->pending_resume[i].local_port,
+                                     q->pending_resume[i].dst_node,
+                                     q->pending_resume[i].dst_port) == 0) {
+            q->pending_resume[i].valid = 0;
+        } else {
+            break;
+        }
+    }
+}
+
 void qcom_qrtr_start(QcomQrtr *q)
 {
     if (!control(q, QCOM_QRTR_HELLO, 0)) q->hello_sent = 1;
@@ -120,12 +191,11 @@ int qcom_qrtr_receive(QcomQrtr *q, const uint8_t *packet, uint32_t length)
         while (i < q->local_count && q->local[i].port != dst_port) ++i;
         if (i < q->local_count) q->local[i].receive(q->local[i].context, q, dst_port, src_node, src_port, data, size);
         else q->rx_unrouted++;
+        qcom_qrtr_flush_resumes(q);
         if (confirm) {  /* Qualcomm QRTR flow-control ack: src=(local_node, dst_port), dst=(src_node, src_port), payload={RESUME_TX, local_node, dst_port, 0, 0} */
-            uint8_t pkt[CTRL_BYTES] = {0};
-            put32(pkt, QCOM_QRTR_RESUME_TX);
-            put32(pkt + 4, q->local_node);
-            put32(pkt + 8, dst_port);
-            if (!emit(q, QCOM_QRTR_RESUME_TX, dst_port, src_node, src_port, pkt, sizeof pkt)) q->resumes_sent++;
+            if (qcom_qrtr_send_resume_tx(q, dst_port, src_node, src_port)) {
+                queue_pending_resume(q, dst_port, src_node, src_port);
+            }
         }
         return 0;
     }
@@ -174,6 +244,7 @@ int qcom_qrtr_receive(QcomQrtr *q, const uint8_t *packet, uint32_t length)
 
 int qcom_qrtr_send_data(QcomQrtr *q, uint32_t from_port, uint32_t node, uint32_t port, const uint8_t *data, uint32_t length)
 {
+    qcom_qrtr_flush_resumes(q);
     return emit(q, QCOM_QRTR_DATA, from_port, node, port, data, length);
 }
 

@@ -223,6 +223,14 @@ static int handle_data(QcomGlink *g, uint16_t cmd, uint32_t rcid, uint32_t liid,
         if ((uint64_t)fill + chunk + left > c->intent_size) {
             g->dropped++;
             fill = 0;
+            if (!left) {
+                const int reuse = (g->features & QCOM_GLINK_FEATURE_INTENT_REUSE) != 0;
+                if (command(g, reuse ? QCOM_GLINK_RX_DONE_W_REUSE : QCOM_GLINK_RX_DONE, c->lcid, liid) == QcomGlinkOk) {
+                    if (!reuse) c->local[index].advertised = 0;
+                } else {
+                    c->local[index].done_pending = 1;
+                }
+            }
         } else {
             rx_peek(&g->rx, 16, c->storage + (size_t)index * c->intent_size + fill, chunk);
             fill += chunk;

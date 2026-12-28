@@ -338,7 +338,7 @@ extern volatile uint32_t babylon_disp_snap[64] __attribute__((weak_import));
 extern volatile uint32_t babylon_fold_closed __attribute__((weak_import));
 extern volatile uint32_t babylon_fold_events __attribute__((weak_import));
 extern volatile uint32_t babylon_fold_gpio __attribute__((weak_import));
-extern volatile uint32_t babylon_sec_touch_stats[8] __attribute__((weak_import));
+extern volatile uint32_t babylon_sec_touch_stats[9] __attribute__((weak_import));
 extern volatile uint32_t native_ufs_dpu_smmu[24] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_surfaces[14] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));

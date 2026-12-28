@@ -1,0 +1,20 @@
+diff --git a/iokit/Kernel/IOServicePM.cpp b/iokit/Kernel/IOServicePM.cpp
+--- a/iokit/Kernel/IOServicePM.cpp
++++ b/iokit/Kernel/IOServicePM.cpp
+@@ -122,7 +122,16 @@
+ static const OSSymbol *      gIOPMPowerClientAdvisoryTickle = NULL;
+ static bool                  gIOPMAdvisoryTickleEnabled = true;
+ static thread_t              gIOPMWatchDogThread        = NULL;
++#if defined(XNU_TARGET_OS_OSX)
++/*
++ * babylon: a sleep that the power key started cannot be cancelled, and the key wakes the machine only once it sleeps. A daemon that
++ * does not answer the sleep notification kept the screen black for 30 s; wait 12 s. powerd waits 8 s for its own clients
++ * (board.toml text_fixups) and must answer within this time, since it schedules the next wake after they do.
++ */
++TUNABLE_WRITEABLE(uint32_t, gSleepAckTimeout, "pmtimeout", 12);
++#else
+ TUNABLE_WRITEABLE(uint32_t, gSleepAckTimeout, "pmtimeout", 0);
++#endif
+ 
+ /*
+  *  While waiting for a driver callout to complete, we log any instances

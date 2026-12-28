@@ -75,61 +75,61 @@
 
 ---
 
-### 阶段 1：构建内核、打 XHCI 补丁并过全量门禁
+### 阶段 1：构建内核
 
-> **关键约束**：编译内核时必须 `env -u SDKROOT`；编译完 `kernel.macho` 后**必须执行 `patch_xhci_interrupter0.py`**（USB-C OTG xHCI 必需）并跑完 `preflight_audit.py --no-cache`（包含永久 `0 SEG __NATIVE_RODATA` / `__TEXT <= 0x1db000` 门禁，避免溢出导致白苹果静默卡死）。
+> **注意**：编译内核时必须 `env -u SDKROOT`，其余步骤必须设置 `SDKROOT` 为 Xcode 的 macOS SDK。
 
 ```bash
 export MACOS_SDK=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
-export KERNEL_MACHO="../UniXNU/out/babylon/macos-27.3-26C5035r/sheng_macos/kernel/kernel.macho"
 
-# 1. 构建预链接内核
 cd ../UniXNU
 env -u SDKROOT ./unixnu kernel --device ../UniXNU-babylon --os macos-27.3-26C5035r
-
-# 2. 应用并复验 AppleUSBXHCI 10 处 Interrupter-0 补丁（USB-C OTG 必需）
-python3 ../UniXNU-babylon/scripts/patch_xhci_interrupter0.py "$KERNEL_MACHO"
-python3 ../UniXNU-babylon/scripts/patch_xhci_interrupter0.py --verify "$KERNEL_MACHO"
-
-# 3. 执行全量门禁审计：Gate A（栈/符号/0 SEG __NATIVE_RODATA）+ Gate C（16 项 ASan+UBSan 单测）+ Gate D
-SDKROOT="$MACOS_SDK" python3 ../UniXNU-babylon/scripts/preflight_audit.py --no-cache
 ```
 
-全部显示 `PASS` 后再进入下一阶段。
+**XHCI Interrupter-0 补丁（可选）**：`scripts/patch_xhci_interrupter0.py` 只打进过 RC8 和 RC9，RC10 之后的镜像都没有这个补丁，USB-C OTG 在这些镜像上也没有重新验证。需要时在构建 Payload 之前执行：
+
+```bash
+KERNEL_MACHO=out/babylon/macos-27.3-26C5035r/sheng_macos/kernel/kernel.macho
+python3 ../UniXNU-babylon/scripts/patch_xhci_interrupter0.py "$KERNEL_MACHO"
+python3 ../UniXNU-babylon/scripts/patch_xhci_interrupter0.py --verify "$KERNEL_MACHO"
+```
 
 ---
 
-### 阶段 2：构建 Payload、`boot.img` 与独立双系统镜像
+### 阶段 2：构建 Payload、过门禁并生成双系统镜像
 
 ```bash
-export MACOS_SDK=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
 export CHIP_ID=<你的8位十六进制unique-chip-id，如 1a2b3c4d>
 
 cd ../UniXNU
 
-# 1. 构建 macOS Payload（unxnfat1.bin，内含 kernel.macho、gpuaddon、trustcache、unixnu.toml）
+# 1. 构建 macOS Payload，产物是 payload/payload.img（kernel.macho、ADT、gpuaddon、trustcache 等）
 SDKROOT="$MACOS_SDK" ./unixnu payload \
   --device ../UniXNU-babylon \
   --os macos-27.3-26C5035r \
   --unique-chip-id "$CHIP_ID" \
   --uefi ../uefi-sheng
 
-# 2. 构建标准 boot.img（可选，用于单系统或参考）
+# 2. 构建单系统 boot.img，门禁的 Gate D 要检查它
 SDKROOT="$MACOS_SDK" ./unixnu bootimg \
   --device ../UniXNU-babylon \
   --os macos-27.3-26C5035r \
   --uefi ../uefi-sheng
 
-# 3. 打包并往返校验独立双系统 ANDROID! v4 boot 镜像（原厂 HyperOS + babylon-selector + 静音 UEFI + macOS Payload）
-python3 ../UniXNU-babylon/scripts/pack_dualboot_babylon.py \
-  --stock-boot ../scratch/stock-boot_a-hyperos.img \
-  --fd ../scratch/SILICIUM_UEFI-rc6-quiet.fd \
-  --ramdisk out/babylon/macos-27.3-26C5035r/sheng_macos/payload/unxnfat1.bin \
-  -o ../scratch/boot-dualboot-babylon-315g-rc8.img \
-  --verify
+# 3. 门禁：Gate A（内核目标文件）、Gate C（tests/ 下的 ASan+UBSan 单测）、Gate D（boot.img）
+SDKROOT="$MACOS_SDK" python3 ../UniXNU-babylon/scripts/preflight_audit.py --no-cache
+
+# 4. 以上一个可用的双系统镜像为底，只替换 macOS Payload
+python3 ../UniXNU-babylon/scripts/update_dualboot_image.py \
+  --base ../scratch/boot-dualboot-babylon-315g-rc<上一版>.img \
+  --payload out/babylon/macos-27.3-26C5035r/sheng_macos/payload/payload.img \
+  -o ../scratch/boot-dualboot-babylon-315g-rc<新版>.img
 ```
 
-确认输出满足：镜像体积 `<= 192 MiB`、拆包内核 `patch_xhci_interrupter0.py --verify` 10/10 PASS、11 根段 / `0 SEG __NATIVE_RODATA`、原厂 HyperOS 内核 SHA-256 一致。
+- **为什么要以旧镜像为底**：`unixnu payload` 生成的是默认菜单，没有 HyperOS 和 Fastboot 启动项，也没有图标和 `-noprogress babylon-camera=3 babylon-truetone=1` 这几个启动参数。直接用它打包会丢掉切回 HyperOS 的入口和相机。`update_dualboot_image.py` 会原样保留旧镜像的菜单、启动参数、原厂 HyperOS 内核、`babylon-selector` 和 UEFI，并校验原厂内核一致。
+- **启动参数长度**：XNU 最多接受 1023 字节，当前镜像已经用了 1011 字节。加参数用 `--kernel-arg NAME=VALUE`，超长时脚本会报错。能写进 `board.toml` 的 `text_fixups` 或内核默认值的，就不要占用启动参数。
+- **Gate A 的已知报错**：RC11 起内核 `__TEXT` 超过 `0x1db000`，会报 `__NATIVE_RODATA` 和 `__TEXT` 两条；`KeyStoreProbe`、`ShengExternalDisplay` 和 `BabylonModem` 还有四条。RC20 到 RC27 带着这些报错能正常启动。出现其他报错时先解决再打包。
+- **更换 UEFI 或第一次制作镜像**：用 `pack_dualboot_babylon.py`，它需要原厂 `boot_a`、3 MiB 的 `SILICIUM_UEFI.fd` 和 `UNXNFAT1` 格式的 ramdisk。仓库里没有生成双系统菜单的脚本，第一次制作时要自己写好 `EFI/UniXNU/unixnu.toml`：`theme = "canopy"`、`rotation = 270`，再加 `action = "boot-hyperos"` 和 `action = "boot-fastboot"` 两个启动项。图标由 `generate_boot_icons.py` 生成，放在 `EFI/UniXNU/Icons/`。
 
 ---
 
@@ -147,7 +147,7 @@ python3 ../UniXNU-babylon/scripts/pack_dualboot_babylon.py \
 2. 先执行纯内存引导（**不写 `boot_a`**）：
    ```bash
    fastboot devices
-   fastboot boot ../scratch/boot-dualboot-babylon-315g-rc8.img
+   fastboot boot ../scratch/boot-dualboot-babylon-315g-rc<新版>.img
    ```
 3. 屏幕出现 270° 纯黑 Apple Startup Manager 后选择 **MacOS** 进入桌面，验证显示、60/120Hz、Wi-Fi、相机、触控、指纹、OTG 与快充一切正常。
 
@@ -179,7 +179,7 @@ python3 ../UniXNU-babylon/scripts/pack_dualboot_babylon.py \
 确认阶段 3 纯内存实测全部正常后，再次进入 Fastboot 刷入 `boot_a`：
 
 ```bash
-fastboot flash boot_a ../scratch/boot-dualboot-babylon-315g-rc8.img
+fastboot flash boot_a ../scratch/boot-dualboot-babylon-315g-rc<新版>.img
 fastboot reboot
 ```
 
@@ -218,7 +218,7 @@ fastboot reboot
 | `hal/` | CoreAudio `ShengAudioPlugIn` 与内嵌 Xiph RNNoise 降噪 |
 | `tools/` | `BabylonTouchControl`、`BabylonUnlock`、`BabylonCamera`、`BabylonInputMethod`、`babylon-selector`、`babylon-screen` |
 | `tests/` | 16 组宿主机 ASan+UBSan 回归单测（Gate C 全量覆盖） |
-| `scripts/` | `patch_xhci_interrupter0.py`、`preflight_audit.py`（含永久 `0 SEG __NATIVE_RODATA` Gate A 守卫）、`pack_dualboot_babylon.py`、`build-babylon-uvc.py` 等 |
+| `scripts/` | `update_dualboot_image.py`（以旧镜像为底只换 Payload）、`pack_dualboot_babylon.py`、`preflight_audit.py`、`patch_xhci_interrupter0.py`、`build-babylon-uvc.py` 等 |
 
 ---
 

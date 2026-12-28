@@ -40,7 +40,9 @@ struct QcomQrtr {
     struct {uint32_t service, instance, node, port;} remote[QCOM_QRTR_MAX_REMOTE];
     uint32_t remote_count;
     /* counters for the log */
-    uint32_t rx_packets, rx_data, rx_bad, rx_unrouted, tx_packets, tx_refused, resumes_sent;
+    uint32_t rx_packets, rx_data, rx_bad, rx_unrouted, tx_packets, tx_refused, resumes_sent, resumes_pending_dropped;
+    /* pending flow-control acks when send() momentarily refuses during RX */
+    struct {uint32_t local_port, dst_node, dst_port; uint8_t valid;} pending_resume[4];
     /* transmit assembly buffer kept off kernel stacks (0 ___chkstk_darwin) */
     uint8_t tx_buf[QCOM_QRTR_MAX_PACKET];
 };
@@ -51,6 +53,14 @@ void qcom_qrtr_init(QcomQrtr *q, uint32_t local_node, QcomQrtrSend send, void *s
 int qcom_qrtr_add_service(QcomQrtr *q, uint32_t service, uint32_t instance, uint32_t port, QcomQrtrReceive receive, void *context);
 /* Binds a client-only local port (never announced with NEW_SERVER) to receive data packets. Returns 0, or -1 on error/full. */
 int qcom_qrtr_add_client(QcomQrtr *q, uint32_t port, QcomQrtrReceive receive, void *context);
+/* Replaces an existing client-only port binding in-place (or adds new_port if old_port is absent). Returns 0, or -1 on error/full. */
+int qcom_qrtr_rebind_client(QcomQrtr *q, uint32_t old_port, uint32_t new_port, QcomQrtrReceive receive, void *context);
+/* Explicitly emits a QRTR_TYPE_RESUME_TX flow-control ack for (local_node:local_port) to (dst_node:dst_port). Returns 0 when queued. */
+int qcom_qrtr_send_resume_tx(QcomQrtr *q, uint32_t local_port, uint32_t dst_node, uint32_t dst_port);
+/* Explicitly notifies the remote node that client local_port is closed (DEL_CLIENT) to reset remote session/flow-control state. */
+int qcom_qrtr_send_del_client(QcomQrtr *q, uint32_t local_port);
+/* Retries any RESUME_TX flow-control acks that were momentarily refused on send. */
+void qcom_qrtr_flush_resumes(QcomQrtr *q);
 /* The link is up: says hello. */
 void qcom_qrtr_start(QcomQrtr *q);
 /* One received packet. Returns 0, or -1 when it was not a valid packet. */

@@ -59,6 +59,7 @@ extern "C" {
 #include "TouchBoard.h"
 #include "TouchLid.h"
 #include "TouchDoze.h"
+#include "TouchSilence.h"
 #include "TouchTrace.h"
 #include "TouchDiagExport.h"
 #include "SmmuBypass.h"
@@ -73,7 +74,7 @@ extern volatile uint32_t babylon_fold_closed __attribute__((weak_import));
 extern volatile uint32_t babylon_active_display __attribute__((weak_import));
 extern volatile uint32_t babylon_outer_native __attribute__((weak_import));
 extern int sm8550_gcc_update32(volatile uint32_t *reg, uint32_t clear_mask, uint32_t set_mask) __attribute__((weak_import));
-volatile uint32_t babylon_sec_touch_stats[8];
+volatile uint32_t babylon_sec_touch_stats[9];
 volatile uint32_t babylon_wl2866d_stats[8];
 }
 
@@ -2264,6 +2265,7 @@ static void secFtsThread(void *, wait_result_t) {
     bool wasYielded = true;
     bool sawSleep = false;
     unsigned errStreak = 0;
+    touch_silence silence = TOUCH_SILENCE_INIT;
     auto releaseAll = [&]() {
         bool hadDown = false;
         for (unsigned i = 0; i < kFtsMaxTouches; ++i) {
@@ -2331,6 +2333,9 @@ static void secFtsThread(void *, wait_result_t) {
         }
         const bool nativeOuter = (&babylon_outer_native && __atomic_load_n(&babylon_outer_native, __ATOMIC_ACQUIRE) != 0);
         bool changed = false;
+        uint64_t nowNs = 0;
+        absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);
+        const uint32_t nowMs = static_cast<uint32_t>(nowNs / 1000000ull);
         for (unsigned n = 0; n < 100; ++n) {
             uint8_t e[kFtsEventSize];
             const int r = secReadEvent(e);
@@ -2345,6 +2350,7 @@ static void secFtsThread(void *, wait_result_t) {
             }
             if (e[0] == 0x00 || e[0] == 0xff) break;
             st[4] = st[4] + 1;
+            touch_silence_event(&silence, nowMs);
             const uint32_t cid = e[1] >> 4, kind = e[1] & 0xf;
             if (e[0] == kFtsEventError) {
                 st[5] = st[5] + 1;
@@ -2408,6 +2414,13 @@ static void secFtsThread(void *, wait_result_t) {
                 contact[cid].y = pyRaw;
                 changed = true;
             }
+        }
+        bool held = false;
+        for (unsigned i = 0; i < kFtsMaxTouches; ++i) held |= contact[i].down;
+        if (touch_silence_lost_lift(&silence, held, nowMs)) {
+            for (unsigned i = 0; i < kFtsMaxTouches; ++i) contact[i] = {};
+            st[8] = st[8] + 1;
+            changed = true;
         }
         if (changed) {
             nvt_contact out[NVT_SLOTS];

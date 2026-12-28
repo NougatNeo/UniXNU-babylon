@@ -55,6 +55,8 @@ extern "C" void sheng_display_standby_wake_async(void) __attribute__((weak_impor
 extern "C" void sheng_dp_sleep_quiesce(void) __attribute__((weak_import));                // ShengDp.cpp
 extern "C" void sheng_dp_sleep_wake(void) __attribute__((weak_import));                   // ShengDp.cpp
 extern "C" void babylon_sensors_set_sleep(int sleeping);                                  // BabylonSensors.cpp
+extern "C" void babylon_clamshell_on_wake(uint32_t hasPoweredOn) __attribute__((weak_import)); // LegacyDisplayProbe.cpp
+extern "C" void babylon_als_service_wake(void) __attribute__((weak_import));                   // BabylonAlsService.cpp
 extern "C" void native_legacy_direct_note_sleep(uint32_t sleeping);                       // GopFramebuffer (lock-free)
 extern "C" void sheng_dpu9_reset_layout(void);                                            // ShengDpu9Backend.cpp
 extern "C" void boot_reset_watchdog_ping(void) __attribute__((weak_import));   // BootReset.c
@@ -183,9 +185,12 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
         native_legacy_direct_note_sleep(0u);
         sheng_dpu9_reset_layout();
         babylon_sensors_set_sleep(0);
+        if (babylon_clamshell_on_wake) babylon_clamshell_on_wake(1u);
+        if (babylon_als_service_wake) babylon_als_service_wake();
         if (sheng_wifi_sleep_radio) sheng_wifi_sleep_radio(0);
         break;
     case kIOMessageSystemWillPowerOn:
+        if (babylon_clamshell_on_wake) babylon_clamshell_on_wake(0u);
         if (root && gSource != ShengWakeNone) root->claimSystemWakeEvent(root, kWakeEventSource, gSource == ShengWakeLid ? "sheng lid" : "sheng power");
         break;
     case kIOMessageSystemHasPoweredOn: {
@@ -195,6 +200,12 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
         native_legacy_direct_note_sleep(0u);
         sheng_dpu9_reset_layout();
         babylon_sensors_set_sleep(0);
+        if (babylon_clamshell_on_wake) babylon_clamshell_on_wake(1u);
+        if (babylon_als_service_wake) babylon_als_service_wake();
+        if (root && gSource != ShengWakeNone) {
+            babylon_root_report_user_input(root);
+            root->requestUserActive(root, gSource == ShengWakeLid ? "sheng lid" : "sheng power");
+        }
         if (sheng_wifi_sleep_radio) sheng_wifi_sleep_radio(0);
         const volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
         sheng_sleep_stats[7] = sheng_sleep_stats[7] + 1;
@@ -202,10 +213,6 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
         IOLog("sheng sleep: woke by %s (intid %u) after %llu ms; sleeps %u, spurious %u, masked %u, ticks %u, unarmed %u, cpu_off failures "
               "%u, phase %u\n", sheng_sleep_woke_by(st.last_reason, gSource), st.last_intid, counterMs(st.asleep_ticks), st.entries,
               st.spurious, st.masked, st.ticks, st.unarmed, st.cpu_off_failures, st.phase);
-        if (root && gSource != ShengWakeNone) {
-            babylon_root_report_user_input(root);
-            root->requestUserActive(root, gSource == ShengWakeLid ? "sheng lid" : "sheng power");
-        }
         break;
     }
     default:
@@ -234,7 +241,9 @@ void sleepThread(void *, wait_result_t) {
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     IONotifier *notifier = nullptr;
     for (unsigned tries = 0; tries <= 240 && !notifier; ++tries) {
-        if (IOService::getPMRootDomain()) notifier = registerSleepWakeInterest(sleepWake, nullptr, nullptr);
+        // A priority client is told only once every daemon has answered and the system does sleep. A plain client is told as soon as
+        // the screen goes off: the radio and the GPU stopped while daemons still needed them to answer, and a wake press lit nothing.
+        if (IOService::getPMRootDomain()) notifier = registerPrioritySleepWakeInterest(sleepWake, nullptr, nullptr);
         if (!notifier) IOSleep(250);
     }
     if (!notifier) {sheng_sleep_stats[0] = -4; IOLog("sheng sleep: no sleep/wake interest\n"); return;}

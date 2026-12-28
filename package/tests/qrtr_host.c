@@ -116,6 +116,25 @@ static void router(void)
     CHECK(qcom_qrtr_send_data(&q, 1, 5, 77, msg, 5) == -1 && q.tx_refused == 1);
     w.refuse = 0;
 
+    /* refused RESUME_TX is queued and flushed on the next send or receive */
+    w.refuse = 1;
+    n = make(p, QCOM_QRTR_DATA, 5, 34, 1, 1, 0x4201, msg, 4);
+    CHECK(qcom_qrtr_receive(&q, p, n) == 0 && q.resumes_sent == 2 && q.tx_refused == 2);
+    w.refuse = 0;
+    CHECK(qcom_qrtr_send_data(&q, 0x4201, 5, 34, msg, 4) == 0 && q.resumes_sent == 3);
+    CHECK(w.count == 9 && rd32(w.packet[7] + 4) == QCOM_QRTR_RESUME_TX && rd32(w.packet[7] + 12) == 0x4201);
+    CHECK(rd32(w.packet[8] + 4) == QCOM_QRTR_DATA);
+
+    /* explicit DEL_CLIENT + in-place client port rebind */
+    const uint32_t prev_local_count = q.local_count;
+    CHECK(qcom_qrtr_send_del_client(&q, 0x4201) == 0 && w.count == 10);
+    CHECK(rd32(w.packet[9] + 4) == QCOM_QRTR_DEL_CLIENT && rd32(w.packet[9] + 24) == 5 && rd32(w.packet[9] + 28) == QCOM_QRTR_PORT_CTRL);
+    CHECK(rd32(w.packet[9] + 32) == QCOM_QRTR_DEL_CLIENT && rd32(w.packet[9] + 36) == 1 && rd32(w.packet[9] + 40) == 0x4201);
+    CHECK(qcom_qrtr_rebind_client(&q, 0x4201, 0x4203, on_data, NULL) == 0 && q.local_count == prev_local_count);
+    const unsigned prev_calls = got.calls;
+    n = make(p, QCOM_QRTR_DATA, 5, 34, 0, 1, 0x4203, msg, 4);
+    CHECK(qcom_qrtr_receive(&q, p, n) == 0 && got.calls == prev_calls + 1 && got.port == 0x4203);
+
     /* malformed packets */
     n = make(p, QCOM_QRTR_DATA, 5, 77, 0, 1, 1, msg, 5);
     CHECK(qcom_qrtr_receive(&q, p, 31) == -1);

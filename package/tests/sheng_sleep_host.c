@@ -58,8 +58,8 @@ static void tlmm_two_rounds(void)
 
 static void reserved_pins_not_usable(void)
 {
-    CHECK(sheng_sleep_pin_usable(35));
-    for (uint32_t i = 36; i < 40; ++i) CHECK(!sheng_sleep_pin_usable(i));
+    CHECK(sheng_sleep_pin_usable(31));
+    for (uint32_t i = 32; i < 40; ++i) CHECK(!sheng_sleep_pin_usable(i));
     CHECK(sheng_sleep_pin_usable(40));
     CHECK(sheng_sleep_pin_usable(SHENG_SLEEP_LID_GPIO));
     CHECK(sheng_sleep_pin_usable(SHENG_SLEEP_GPIO_COUNT - 1));
@@ -128,6 +128,16 @@ static void released_before_first_look(void)
     CHECK(sheng_sleep_swallow(&pending, 1) == 1);
 }
 
+// A second press while the screen lights is still the wake: reported, it would put the machine back to sleep.
+static void second_press_after_wake_is_dropped(void)
+{
+    CHECK(sheng_sleep_power_repress(10000, 10225) == 1);   // the captured case: 225 ms after the wake press
+    CHECK(sheng_sleep_power_repress(10000, 10000 + SHENG_POWER_REPRESS_MS - 1) == 1);
+    CHECK(sheng_sleep_power_repress(10000, 10000 + SHENG_POWER_REPRESS_MS) == 0);
+    CHECK(sheng_sleep_power_repress(10000, 30000) == 0);
+    CHECK(sheng_sleep_power_repress(0, 200) == 0);   // no wake press yet since boot
+}
+
 static void woke_by_names(void)
 {
     CHECK(strcmp(sheng_sleep_woke_by(SHENG_SLEEP_ARMCPU_TIMER, ShengWakeNone), "timer") == 0);
@@ -164,6 +174,7 @@ int main(void)
     wake_press_and_release_swallowed();
     next_press_reported();
     released_before_first_look();
+    second_press_after_wake_is_dropped();
     woke_by_names();
     lid_status_cleared_open_or_closed();
     printf("%u checks\n", checks);

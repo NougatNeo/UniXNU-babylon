@@ -756,7 +756,8 @@ public:
         gLidTimer = lid;
         gWakeTimer = wake;
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
-        if (!registerSleepWakeInterest(&sleepWake, nullptr, nullptr)) IOLog("sheng backlight: no sleep/wake interest\n");
+        // With the power code of ShengSleep.cpp: told when the system does sleep, so the panel lights for a wake press before that.
+        if (!registerPrioritySleepWakeInterest(&sleepWake, nullptr, nullptr)) IOLog("sheng backlight: no sleep/wake interest\n");
 #endif
         uint32_t blEnArg = 1;
         PE_parse_boot_argn("backlight-bl-en", &blEnArg, sizeof blEnArg);

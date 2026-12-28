@@ -384,6 +384,9 @@ static void babylonBlitOnce(const uint32_t *src, volatile uint32_t *outBase) {
 
 extern "C" int native_legacy_set_outer_plugged(uint32_t plugged);
 extern "C" int native_legacy_set_main_plugged(uint32_t plugged);
+extern "C" uint32_t native_legacy_main_lit(void);
+extern "C" volatile uint32_t native_legacy_panel_off;
+extern "C" {volatile uint32_t babylon_unfold_stats[2];}   // [0] ms the last unfold kept the outer display, [1] times the inner one never lit
 
 static volatile uint32_t babylon_clamshell_mode = 1u; // 0=off, 1=IOPMrootDomain clamshell, 2=gMainDisplay hotplug
 
@@ -430,6 +433,29 @@ static IOLock *volatile gBabylonClamshellLock = nullptr;
 static uint32_t gAppliedInnerHidden = 0; // 0=visible, 1=IOPMrootDomain closed, 2=gMainDisplay unplugged
 static uint64_t gOuterPluggedAtUs = 0;
 static uint64_t gInnerRestoredAtUs = 0;
+static uint64_t gWakeClamshellHoldUntilUs = 0;
+static uint64_t gWakeHasPoweredOnUs = 0;
+
+extern "C" void babylon_clamshell_on_wake(uint32_t hasPoweredOn) {
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    const uint64_t nowUs = ns / 1000ULL;
+    IOLock *lk = babylonLazyLock(&gBabylonClamshellLock);
+    if (lk) IOLockLock(lk);
+    if (!hasPoweredOn) {
+        if (gAppliedInnerHidden == 1u) {
+            if (babylonSetRootClamshell(false)) {
+                gAppliedInnerHidden = 0u;
+                gWakeHasPoweredOnUs = 0u;
+                gWakeClamshellHoldUntilUs = nowUs + 2000000ULL;
+            }
+        }
+    } else if (gWakeClamshellHoldUntilUs != 0u) {
+        gWakeHasPoweredOnUs = nowUs;
+        gWakeClamshellHoldUntilUs = nowUs + 1500000ULL;
+    }
+    if (lk) IOLockUnlock(lk);
+}
 
 static void babylonRestoreInnerDisplaySync() {
     uint64_t ns = 0;
@@ -487,6 +513,10 @@ static void babylonOuterBlitThread(void *, wait_result_t) {
         uint32_t appliedInnerHidden = 0;
         uint64_t innerRestoredAtUs = 0;
         if (clLock) IOLockLock(clLock);
+        if (wantInnerHidden == 0u) {
+            gWakeClamshellHoldUntilUs = 0u;
+            gWakeHasPoweredOnUs = 0u;
+        }
         if (gAppliedInnerHidden != 0u && gAppliedInnerHidden != wantInnerHidden) {
             bool restored = false;
             if (gAppliedInnerHidden == 1u) {
@@ -500,7 +530,20 @@ static void babylonOuterBlitThread(void *, wait_result_t) {
                 gOuterPluggedAtUs = nowUs; // settle window before applying an alternate hide mode (1 <-> 2)
             }
         } else if (gAppliedInnerHidden == 0u && wantInnerHidden != 0u) {
-            if (appliedPlugged == 1u && nowUs >= gOuterPluggedAtUs + 80000ULL) {
+            const bool sleeping = &sheng_system_sleeping &&
+                                  __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u;
+            bool wakeHold = false;
+            if (gWakeClamshellHoldUntilUs != 0u) {
+                const bool panelOn = __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) == 0u;
+                const bool settled = gWakeHasPoweredOnUs != 0u && panelOn && (nowUs >= gWakeHasPoweredOnUs + 250000ULL);
+                if (!sleeping && (settled || nowUs >= gWakeClamshellHoldUntilUs)) {
+                    gWakeClamshellHoldUntilUs = 0u;
+                    gWakeHasPoweredOnUs = 0u;
+                } else {
+                    wakeHold = true;
+                }
+            }
+            if (!sleeping && !wakeHold && appliedPlugged == 1u && nowUs >= gOuterPluggedAtUs + 80000ULL) {
                 if (wantInnerHidden == 1u) {
                     if (babylonSetRootClamshell(true)) gAppliedInnerHidden = 1u;
                 } else if (wantInnerHidden == 2u) {
@@ -512,16 +555,19 @@ static void babylonOuterBlitThread(void *, wait_result_t) {
         innerRestoredAtUs = gInnerRestoredAtUs;
         if (clLock) IOLockUnlock(clLock);
 
-        // Step C (make-before-break): unplug outer only after inner is restored + grace window
+        // Step C (make-before-break): unplug outer only after inner is restored, shows a picture (LidClamshell.h) + grace window
         // (150 ms with kernel clamshell/hotplug, 500 ms when clamshell=0 for userspace re-enable).
         if (wantPlugged == 0u && appliedPlugged == 1u) {
             if (appliedInnerHidden == 0u) {
                 if (unplugPendingSinceUs == 0u) unplugPendingSinceUs = nowUs;
                 const uint64_t readyBase = (innerRestoredAtUs > unplugPendingSinceUs) ? innerRestoredAtUs : unplugPendingSinceUs;
                 const uint64_t unplugGraceUs = (clamCfg != 0u) ? 150000ULL : 500000ULL;
-                if (nowUs >= readyBase + unplugGraceUs) {
+                const bool innerLit = native_legacy_main_lit() != 0u;
+                if (lid_outer_unplug_ready(nowUs, readyBase, unplugGraceUs, innerLit)) {
                     if (native_legacy_set_outer_plugged(0u) == 0) {
                         appliedPlugged = 0u;
+                        babylon_unfold_stats[0] = static_cast<uint32_t>((nowUs - readyBase) / 1000u);
+                        if (!innerLit) babylon_unfold_stats[1] = babylon_unfold_stats[1] + 1u;
                         __atomic_store_n(&babylon_outer_native, 0u, __ATOMIC_RELEASE);
                         cleared = false;
                         unplugPendingSinceUs = 0u;

@@ -77,6 +77,13 @@ static inline int sheng_sleep_swallow(int *pending, int pressed)
     return 0;
 }
 
+// Whether a power press this soon after the one that lit the screen belongs to the same wake. wake_ms is 0 before the first wake press.
+#define SHENG_POWER_REPRESS_MS 1500u
+static inline int sheng_sleep_power_repress(uint64_t wake_ms, uint64_t now_ms)
+{
+    return wake_ms && now_ms - wake_ms < SHENG_POWER_REPRESS_MS;
+}
+
 // For the wake log line: a source the board accepted, else the wake-after timer, a storm (a line kept firing and nothing was left to
 // wake the system), or nothing (a sleep that did not wait).
 static inline const char *sheng_sleep_woke_by(uint32_t armcpu_reason, int source)
