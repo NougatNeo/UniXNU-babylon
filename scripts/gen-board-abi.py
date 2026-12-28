@@ -45,6 +45,7 @@ LEGACY_PROTOTYPES = {
     'applyStateRequest': 'int applyStateRequest(OriginalLegacyStateRequest *,bool)',
     'cancelSwapsAfterTimeout': 'bool cancelSwapsAfterTimeout()',
     'create_default_fb_surface': 'void create_default_fb_surface()',
+    'protectionBits': 'uint64_t protectionBits()',
 }
 # The slots the macOS family leaves pure that the reference build's fixtures do not name, with the oracle's method name: the
 # backend implements them as the virtual-machine display does. Every other family slot keeps the family's own code.
@@ -329,6 +330,13 @@ def legacy_fixture(kc, oracle, reference, build):
                '_native_legacy_surface_stride': ('com.apple.iokit.IOSurface', '__ZNK9IOSurface14getBytesPerRowEv'),
                '_native_legacy_surface_format': ('com.apple.iokit.IOSurface', '__ZNK9IOSurface14getPixelFormatEv'),
                '_native_legacy_surface_planes': ('com.apple.iokit.IOSurface', '__ZNK9IOSurface13getPlaneCountEv'),
+               '_native_legacy_surface_plane_offset': ('com.apple.iokit.IOSurface', '__ZNK9IOSurface14getPlaneOffsetEj'),
+               '_native_legacy_surface_plane_size': ('com.apple.iokit.IOSurface', '__ZNK9IOSurface12getPlaneSizeEj'),
+               '_native_legacy_surface_plane_width': ('com.apple.iokit.IOSurface', '__ZNK9IOSurface13getPlaneWidthEj'),
+               '_native_legacy_surface_plane_height': ('com.apple.iokit.IOSurface', '__ZNK9IOSurface14getPlaneHeightEj'),
+               '_native_legacy_surface_plane_stride': ('com.apple.iokit.IOSurface', '__ZNK9IOSurface19getPlaneBytesPerRowEj'),
+               '_native_legacy_surface_plane_element': ('com.apple.iokit.IOSurface', '__ZNK9IOSurface23getPlaneBytesPerElementEj'),
+               '_native_legacy_surface_copy_value': ('com.apple.iokit.IOSurface', '__ZNK9IOSurface9copyValueEPKcPj'),
                '_native_legacy_surface_create': ('com.apple.iokit.IOSurface', '__ZN13IOSurfaceRoot13createSurfaceEP4taskP12OSDictionary'),
                '_native_legacy_surface_allocate': ('com.apple.iokit.IOSurface', '__ZN9IOSurface8allocateEv'),
                '_native_legacy_vsync_notify': (entry, '__ZN25IOMobileFramebufferLegacy26swap_notify_dispatch_gatedEyyy'),

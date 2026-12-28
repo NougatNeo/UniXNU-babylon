@@ -21,6 +21,10 @@ extern "C" {
 #include "BootResetCore.h"
 #include "ShengSleep.h"
 }
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+extern "C" void native_aks_query_keybag_state(bool *, bool *, uint32_t *, uint32_t *) __attribute__((weak_import));
+extern "C" int native_aks_keybag_locked_fast(void) __attribute__((weak_import));
+#endif
 
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 extern "C" void babylon_ulps_wake_active(void) __attribute__((weak_import));
@@ -204,6 +208,11 @@ void buttonsThread(void *, wait_result_t) {
     uint64_t powerHoldUntil = 0, powerHoldDelta = 0;
     nanoseconds_to_absolutetime(420ull * NSEC_PER_MSEC, &powerHoldDelta);
     uint64_t wakePressMs = 0;   // the last press that lit the screen
+    // loginwindow disables hotkeys while the lock screen is up and ignores the power key event as a locked-screen poweroff.
+    // When the keybag is locked and the panel is still on, sleep on release directly; with the panel off keep the HID path so
+    // the power key wakes the display.
+    bool physicalPowerDown = false;
+    bool lockScreenPowerSleep = false;
 #endif
     for (;;) {
         uint32_t mask = pressed();
@@ -212,6 +221,9 @@ void buttonsThread(void *, wait_result_t) {
         uint64_t nowNs = 0;
         absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);
         const uint64_t nowMs = nowNs / NSEC_PER_MSEC;
+        const bool physicalPowerPressed = physicalPower && !physicalPowerDown;
+        const bool physicalPowerReleased = !physicalPower && physicalPowerDown;
+        physicalPowerDown = physicalPower;
         if (__atomic_exchange_n(&gWakeUserActive, 0, __ATOMIC_ACQ_REL)) {
             wakePressMs = nowMs;
             if (babylon_ulps_wake_active) babylon_ulps_wake_active();
@@ -227,6 +239,7 @@ void buttonsThread(void *, wait_result_t) {
             __atomic_store_n(&gSwallowPower, swallow, __ATOMIC_RELEASE);
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
             powerHoldUntil = 0;
+            lockScreenPowerSleep = false;
 #endif
         }
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
@@ -237,20 +250,35 @@ void buttonsThread(void *, wait_result_t) {
             __atomic_store_n(&gSwallowPower, 1, __ATOMIC_RELEASE);
             mask &= ~kReportPower;
             powerHoldUntil = 0;
+            lockScreenPowerSleep = false;
         } else if (newPress && panelOff) {
             wakePressMs = nowMs;
             swallow = 1;
             __atomic_store_n(&gSwallowPower, 1, __ATOMIC_RELEASE);
             mask &= ~kReportPower;
             powerHoldUntil = 0;
+            lockScreenPowerSleep = false;
             if (babylon_ulps_wake_active) babylon_ulps_wake_active();
             if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
                 babylon_root_report_user_input(root);
                 root->requestUserActive(root, "sheng power key");
             }
         }
-        const uint64_t nowAbs = mach_absolute_time();
         if (!swallow) {
+            if (physicalPowerPressed && !panelOff) {
+                bool locked = false;
+                if (&native_aks_keybag_locked_fast) locked = native_aks_keybag_locked_fast() != 0;
+                else if (&native_aks_query_keybag_state) native_aks_query_keybag_state(nullptr, &locked, nullptr, nullptr);
+                if (locked) lockScreenPowerSleep = true;
+            }
+            if (lockScreenPowerSleep) mask &= ~kReportPower;
+            if (physicalPowerReleased && lockScreenPowerSleep) {
+                lockScreenPowerSleep = false;
+                if (IOPMrootDomain *root = IOService::getPMRootDomain()) (void)root->sleepSystem();
+            }
+        }
+        const uint64_t nowAbs = mach_absolute_time();
+        if (!swallow && !lockScreenPowerSleep) {
             if ((mask & kReportPower) && !(last & kReportPower)) {
                 powerHoldUntil = nowAbs + powerHoldDelta;
             } else if (!(mask & kReportPower) && (last & kReportPower) && powerHoldUntil && nowAbs < powerHoldUntil) {

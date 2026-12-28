@@ -1484,6 +1484,7 @@ extern void sheng_board_clock_probe(void) __attribute__((weak_import));   // Boa
 extern void sheng_gpu_pool_probe(void) __attribute__((weak_import));      // GpuMemoryPool.cpp, before the GPU driver allocates
 extern void sheng_gpu_power_probe(void);
 extern "C" void sheng_video_probe(void) __attribute__((weak_import));
+extern "C" void sheng_camera_probe(void) __attribute__((weak_import));
 extern void sheng_wifi_probe(void);
 extern void sheng_bluetooth_probe(void) __attribute__((weak_import));
 extern void sheng_usb_probe(void) __attribute__((weak_import));
@@ -1641,6 +1642,7 @@ void native_legacy_display_late_probe(void) {
     if (sheng_gpu_pool_probe) sheng_gpu_pool_probe();
     sheng_gpu_power_probe();
     if (sheng_video_probe) sheng_video_probe();
+    if (sheng_camera_probe) sheng_camera_probe();
     native_touch_probe();
     sheng_wifi_probe();
     if (sheng_bluetooth_probe) sheng_bluetooth_probe();
@@ -1799,6 +1801,10 @@ void native_legacy_display_late_probe(void) {
 #endif
                         babylonStartFoldMonitor();
                         finishUnitScalePolicy(true);
+                        {
+                            unsigned dpLvl=0;
+                            if(PE_parse_boot_argn("dp",&dpLvl,sizeof dpLvl) && dpLvl>=3u)(void)sheng_ext_display_attach();
+                        }
                         OSSafeReleaseNULL(displayTreeParent);
                         native_legacy_display_checkpoint();return;
                     }

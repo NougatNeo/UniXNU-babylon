@@ -30,6 +30,19 @@ static inline int sheng_panel_bias_cut(int control, int system_sleep)
     return control == SHENG_PANEL_BIAS_SCREEN_OFF || (control == SHENG_PANEL_BIAS_SLEEP && system_sleep);
 }
 
+// ---- power / init state separation ----
+// Rails on (AVDD/AVEE high) and NT36532E init completion are tracked independently so a failed cold init sequence
+// leaves the panel uninitialized (never mistaken for Ready) while still letting a subsequent sleep cut the rails.
+enum ShengPanelPowerState {
+    ShengPanelStateReady = 0,       // rails on and panel initialized (boot state or after full init sequence)
+    ShengPanelStateOff = 1,         // reset asserted and AVDD/AVEE rails cut
+    ShengPanelStateUninited = 2,    // rails on, but cold init sequence has not completed cleanly
+};
+static inline int sheng_panel_state_rails_on(int state) {return state != ShengPanelStateOff;}
+static inline int sheng_panel_state_needs_init(int state) {return state != ShengPanelStateReady;}
+static inline int sheng_panel_state_after_off(int state) {(void)state; return ShengPanelStateOff;}
+static inline int sheng_panel_state_after_on(int init_rc) {return init_rc == 0 ? ShengPanelStateReady : ShengPanelStateUninited;}
+
 // ---- pins ----
 #define SHENG_PANEL_AVDD_GPIO 30u
 #define SHENG_PANEL_AVEE_GPIO 31u
@@ -99,8 +112,13 @@ static inline size_t sheng_dsi_pack_packet(uint8_t vc, uint8_t dt, const uint8_t
 typedef struct {uint8_t len; uint8_t bytes[7];} ShengPanelCmd;
 #define SHENG_NT36532E_PRE_PPS 88u
 #define SHENG_NT36532E_POST_PPS 3u
+#ifdef __APPLE__
+#define SHENG_PP_RO_CONST __attribute__((section("__DATA_CONST,__const")))
+#else
+#define SHENG_PP_RO_CONST
+#endif
 // sheng_tianma_init_sequence up to the PPS (the last one turns the panel's DSC on).
-static const ShengPanelCmd sheng_nt36532e_pre_pps[SHENG_NT36532E_PRE_PPS] = {
+static const ShengPanelCmd sheng_nt36532e_pre_pps[SHENG_NT36532E_PRE_PPS] SHENG_PP_RO_CONST = {
     {2, {0xff, 0x26}}, {2, {0xfb, 0x01}}, {3, {0xcd, 0x3a, 0x46}}, {3, {0xce, 0x39, 0x46}}, {2, {0xff, 0x25}}, {2, {0xfb, 0x01}},
     {2, {0x05, 0x00}}, {2, {0xff, 0x27}}, {2, {0xfb, 0x01}}, {2, {0xd0, 0x31}}, {2, {0xd1, 0x28}}, {2, {0xd2, 0x38}},
     {2, {0xde, 0x43}}, {2, {0xdf, 0x02}}, {2, {0x13, 0x00}}, {2, {0x14, 0x11}}, {2, {0xff, 0x23}}, {2, {0xfb, 0x01}},
@@ -139,6 +157,13 @@ static inline int sheng_nt36532e_dsc_regs(uint8_t reg91[17], uint8_t reg92[3])
     const ShengDscInput in = sheng_nt36532e_dsc_input();
     return sheng_dsc_nt36532e_regs(&in, reg91, reg92);
 }
+
+// Abortable variants for ShengDisplayStandby cancellation boundaries (return SHENG_PANEL_ERR_ABORTED,
+// disjoint from negative packet-index failures -1..-94 and setup errors -1..-3, when aborted() triggers).
+#define SHENG_PANEL_ERR_ABORTED (-1000)
+int sheng_panel_power_off_abortable(int (*aborted)(void *ctx), void *ctx);
+int sheng_panel_power_on_abortable(int (*send)(void *ctx, const uint8_t *packet, uint32_t bytes),
+                                   int (*aborted)(void *ctx), void *ctx);
 
 #ifdef __cplusplus
 }

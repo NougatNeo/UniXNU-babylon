@@ -22,6 +22,8 @@
 #endif
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" int proc_selfpid(void) __attribute__((weak_import));
+extern "C" void proc_selfname(char *buf, int size);
+extern "C" unsigned kauth_getuid(void);
 #if defined(SHENG_HAVE_AKS_IDENTITY_FILE) || defined(SHENG_HAVE_AKS_KEYBAG_FILE)
 extern "C" volatile dev_t native_owner_data_device __attribute__((weak_import));
 extern "C" volatile int native_owner_data_stage __attribute__((weak_import));
@@ -66,8 +68,9 @@ uint32_t native_aks_lock_state(void) {
     }
     return (uint32_t)cached;
 }
-// On macOS, per-user bag handles (< -3) report kIOReturnNotFound by default so LocalAuthentication verifies the login
-// password via PAM/OpenDirectory; aks-user-notfound=0 disables this on macOS (and =1 enables it elsewhere).
+// On macOS, per-user bag handles (< -3 except AKSHandle.systemKeychain = -6) report kIOReturnNotFound by default so
+// LocalAuthentication verifies the login password via PAM/OpenDirectory; aks-user-notfound=0 disables this on macOS
+// (and =1 enables it elsewhere).
 int native_aks_per_user_not_found(void) {
     static int cached = -2;
     if (cached == -2) {
@@ -78,6 +81,23 @@ int native_aks_per_user_not_found(void) {
 #endif
         unsigned value = 0;
         if (PE_parse_boot_argn("aks-user-notfound", &value, sizeof(value)))
+            mode = (value != 0) ? 1 : 0;
+        cached = mode;
+    }
+    return cached;
+}
+// Per-user keybag handles and entries: on by default on macOS, off on iPadOS/iOS (which has no users); independent of
+// the aks-user-notfound state-query workaround. aks-per-user=0|1 overrides it on either platform.
+int native_aks_per_user_enabled(void) {
+    static int cached = -2;
+    if (cached == -2) {
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        int mode = 1;
+#else
+        int mode = 0;
+#endif
+        unsigned value = 0;
+        if (PE_parse_boot_argn("aks-per-user", &value, sizeof(value)))
             mode = (value != 0) ? 1 : 0;
         cached = mode;
     }
@@ -274,7 +294,8 @@ static void native_aks_keybag_try_load(void) {
     uint32_t expected = 0;
     if (!__atomic_compare_exchange_n(&gKeybagLoaded, &expected, 1u, false,
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
-    const size_t kDual = unixnu::aks_keybag::kDualSlotBytes;
+    // Allocate the 8 KiB dual-slot buffer off the kernel stack.
+    constexpr size_t kDual = unixnu::aks_keybag::kDualSlotBytes;
     uint8_t *buf = static_cast<uint8_t *>(native_aks_keybag_alloc_scratch(kDual));
     if (!buf) {
         __atomic_store_n(&gKeybagLoaded, 0u, __ATOMIC_RELEASE);
@@ -378,7 +399,7 @@ void native_aks_call_detail(uint32_t selector, uint32_t scalar_in_count, uint64_
     if (scalar_in_count >= 1) {
         uint32_t low = static_cast<uint32_t>(scalar_in0);
         memcpy(&bag, &low, sizeof bag);
-        if (bag < -3) {
+        if (bag < -3 && bag != -6) {
             __atomic_add_fetch(&native_aks_user_calls, 1u, __ATOMIC_RELAXED);
             if (selector < SHENG_AKS_DIAG_SELECTORS) {
                 __atomic_add_fetch(&native_aks_user_sel_count[selector], 1u, __ATOMIC_RELAXED);
@@ -400,6 +421,15 @@ void native_aks_call_detail(uint32_t selector, uint32_t scalar_in_count, uint64_
         __atomic_store_n(&slot->rc, result, __ATOMIC_RELAXED);
         __atomic_store_n(&slot->seq, seq, __ATOMIC_RELEASE);
     }
+}
+uint32_t native_aks_caller_uid(void) { return kauth_getuid(); }
+int native_aks_caller_is_lastatus(void) {
+    char name[32] = {};
+    proc_selfname(name, sizeof name);
+    static const char wanted[] = "lastatus";
+    for (size_t i = 0; i < sizeof wanted; ++i)
+        if (name[i] != wanted[i]) return 0;
+    return 1;
 }
 static void native_keyevents_probe(void) {
     unsigned enabled = 0, original = 0;

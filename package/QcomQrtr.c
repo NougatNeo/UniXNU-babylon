@@ -47,17 +47,24 @@ static int control(QcomQrtr *q, uint32_t command, const uint32_t words[4])
 
 static void announce(QcomQrtr *q, unsigned i)
 {
+    if (!q->local[i].service) return;  /* client-only receive port */
     const uint32_t words[4] = {q->local[i].service, q->local[i].instance, q->local_node, q->local[i].port};
     control(q, QCOM_QRTR_NEW_SERVER, words);
+    if (q->remote_node != QCOM_QRTR_NODE_BROADCAST) {
+        uint8_t pkt[CTRL_BYTES] = {0};
+        put32(pkt, QCOM_QRTR_NEW_SERVER);
+        for (unsigned k = 0; k < 4; ++k) put32(pkt + 4 + 4 * k, words[k]);
+        (void)emit(q, QCOM_QRTR_NEW_SERVER, QCOM_QRTR_PORT_CTRL, QCOM_QRTR_NODE_BROADCAST, QCOM_QRTR_PORT_CTRL, pkt, sizeof pkt);
+    }
 }
 
 int qcom_qrtr_add_service(QcomQrtr *q, uint32_t service, uint32_t instance, uint32_t port, QcomQrtrReceive receive, void *context)
 {
-    if (!service || q->local_count == QCOM_QRTR_MAX_LOCAL || port == QCOM_QRTR_PORT_CTRL) return -1;
+    if (q->local_count == QCOM_QRTR_MAX_LOCAL || port == QCOM_QRTR_PORT_CTRL) return -1;
     const unsigned i = q->local_count++;
     q->local[i].service = service; q->local[i].instance = instance; q->local[i].port = port;
     q->local[i].receive = receive; q->local[i].context = context;
-    if (q->hello_received) announce(q, i);
+    if (service && q->hello_received) announce(q, i);
     return 0;
 }
 
@@ -161,20 +168,41 @@ int qcom_qrtr_find_remote(const QcomQrtr *q, uint32_t service)
     return -1;
 }
 
+void qcom_qrtr_set_service_hook(QcomQrtr *q, QcomQrtrServiceEvent hook, void *context)
+{
+    if (!q) return;
+    q->service_hook = hook;
+    q->service_hook_context = context;
+}
+
+void qcom_qrtr_set_data_hook(QcomQrtr *q, QcomQrtrReceive hook, void *context)
+{
+    if (!q) return;
+    q->data_hook = hook;
+    q->data_hook_context = context;
+}
+
 static void remote_server(QcomQrtr *q, const uint8_t *w, int add)
 {
     const uint32_t service = le32(w), instance = le32(w + 4), node = le32(w + 8), port = le32(w + 12);
     if (!service && !instance && !node && !port) return;  /* the end of a listing */
     for (uint32_t i = 0; i < q->remote_count; ++i) {
         if (q->remote[i].node != node || q->remote[i].port != port) continue;
-        if (add) {q->remote[i].service = service; q->remote[i].instance = instance; return;}
+        if (add) {
+            q->remote[i].service = service; q->remote[i].instance = instance;
+            if (q->service_hook) q->service_hook(q->service_hook_context, q, service, instance, node, port, 1);
+            return;
+        }
+        const uint32_t old_svc = q->remote[i].service, old_inst = q->remote[i].instance;
         q->remote[i] = q->remote[--q->remote_count];
+        if (q->service_hook) q->service_hook(q->service_hook_context, q, old_svc, old_inst, node, port, 0);
         return;
     }
     if (!add || q->remote_count == QCOM_QRTR_MAX_REMOTE) return;
     q->remote[q->remote_count].service = service; q->remote[q->remote_count].instance = instance;
     q->remote[q->remote_count].node = node; q->remote[q->remote_count].port = port;
     q->remote_count++;
+    if (q->service_hook) q->service_hook(q->service_hook_context, q, service, instance, node, port, 1);
 }
 
 int qcom_qrtr_receive(QcomQrtr *q, const uint8_t *packet, uint32_t length)
@@ -190,6 +218,7 @@ int qcom_qrtr_receive(QcomQrtr *q, const uint8_t *packet, uint32_t length)
         unsigned i = 0;
         while (i < q->local_count && q->local[i].port != dst_port) ++i;
         if (i < q->local_count) q->local[i].receive(q->local[i].context, q, dst_port, src_node, src_port, data, size);
+        else if (q->data_hook) q->data_hook(q->data_hook_context, q, dst_port, src_node, src_port, data, size);
         else q->rx_unrouted++;
         qcom_qrtr_flush_resumes(q);
         if (confirm) {  /* Qualcomm QRTR flow-control ack: src=(local_node, dst_port), dst=(src_node, src_port), payload={RESUME_TX, local_node, dst_port, 0, 0} */
@@ -213,6 +242,11 @@ int qcom_qrtr_receive(QcomQrtr *q, const uint8_t *packet, uint32_t length)
         if (size >= CTRL_BYTES) remote_server(q, data + 4, type == QCOM_QRTR_NEW_SERVER);
         break;
     case QCOM_QRTR_BYE:
+        if (q->service_hook) {
+            for (uint32_t i = 0; i < q->remote_count; ++i)
+                q->service_hook(q->service_hook_context, q, q->remote[i].service, q->remote[i].instance,
+                                q->remote[i].node, q->remote[i].port, 0);
+        }
         q->remote_count = 0;
         q->hello_received = 0;
         break;

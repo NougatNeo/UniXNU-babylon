@@ -1970,9 +1970,9 @@
     "getColorRemapMode": 313,
     "swapSetColorMatrix": 343,
     "finfoSupportIOSharedQueue": 461,
+    "protectionBits": 367,
     "setMatrix": 309,
-    "setBrightnessCorrection": 314,
-    "protectionBits": 367
+    "setBrightnessCorrection": 314
   },
   "leaves": [],
   "prototypes": {
@@ -2002,9 +2002,9 @@
     "getColorRemapMode": "IOReturn getColorRemapMode(uint32_t *)",
     "swapSetColorMatrix": "IOReturn swapSetColorMatrix(void *,uint32_t,uint32_t)",
     "finfoSupportIOSharedQueue": "bool finfoSupportIOSharedQueue()",
+    "protectionBits": "uint64_t protectionBits()",
     "setMatrix": "IOReturn setMatrix(uint32_t,const void *)",
-    "setBrightnessCorrection": "IOReturn setBrightnessCorrection(uint32_t)",
-    "protectionBits": "uint64_t protectionBits()"
+    "setBrightnessCorrection": "IOReturn setBrightnessCorrection(uint32_t)"
   },
   "bindings": {
     "__ZN25IOMobileFramebufferLegacyC2EPK11OSMetaClass": "0xfffffe000ac244b4",
@@ -2017,6 +2017,13 @@
     "_native_legacy_surface_stride": "0xfffffe000aee2780",
     "_native_legacy_surface_format": "0xfffffe000aee2744",
     "_native_legacy_surface_planes": "0xfffffe000aee27b0",
+    "_native_legacy_surface_plane_offset": "0xfffffe000aee28dc",
+    "_native_legacy_surface_plane_size": "0xfffffe000aee29a8",
+    "_native_legacy_surface_plane_width": "0xfffffe000aee2a74",
+    "_native_legacy_surface_plane_height": "0xfffffe000aee2b40",
+    "_native_legacy_surface_plane_stride": "0xfffffe000aee2da4",
+    "_native_legacy_surface_plane_element": "0xfffffe000aee2e70",
+    "_native_legacy_surface_copy_value": "0xfffffe000aee8898",
     "_native_legacy_surface_create": "0xfffffe000aef4218",
     "_native_legacy_surface_allocate": "0xfffffe000aede790",
     "_native_legacy_vsync_notify": "0xfffffe000ac2e678",
@@ -2221,12 +2228,20 @@
       "opaque308_170013",
       "Ev"
     ],
+    "opaque309": [
+      "opaque309_261311",
+      "Ev"
+    ],
     "opaque310": [
       "opaque310_109357",
       "Ev"
     ],
     "opaque311": [
       "opaque311_148438",
+      "Ev"
+    ],
+    "opaque314": [
+      "opaque314_140952",
       "Ev"
     ],
     "opaque315": [

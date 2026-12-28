@@ -29,6 +29,7 @@ bool sheng_dp_dpu_is_active(void) __attribute__((weak_import));
 // same board archive, so direct calls avoid adding GOT entries to kernel __DATA.
 int sheng_panel_power_wanted(int system_sleep);
 int sheng_panel_power_is_off(void);
+int sheng_panel_power_needs_init(void);
 int sheng_panel_power_off(void);
 int sheng_panel_power_on(int (*send)(void *ctx, const uint8_t *packet, uint32_t bytes), void *ctx);
 void babylon_dsi_cmd_lock(void) __attribute__((weak_import));
@@ -36,7 +37,10 @@ void babylon_dsi_cmd_unlock(void) __attribute__((weak_import));
 uint32_t babylon_oled_current_dbv(void) __attribute__((weak_import));
 void sheng_dpu9_reset_layout(void) __attribute__((weak_import));
 extern volatile uint32_t babylon_active_display __attribute__((weak_import));
-extern volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
+extern volatile uint32_t sheng_system_sleeping;                    // ShengSleep.cpp (same board archive)
+// External DP display active flag consumed by ArmCpu, CpuFreqProbe, ThermalProbe, and GpuPowerProbe
+// for clamshell guards; updated by ShengExternalDisplay on plug/unplug (linked on both macOS and iPadOS).
+volatile uint32_t native_external_display_active = 0u;
 }
 
 static inline void cleanDmaLine(const void *va) {
@@ -97,21 +101,57 @@ struct StandbyState {
     void (*volatile vblankCb[2])(void *);
     void *volatile vblankCtx[2];
 
-    // External DP INTF_0 VSync (bit 25) & Underrun (bit 24) on shared MDSS GIC SPI 83
+    // External DP INTF_0 VSync (bit 25) & Underrun (bit 24) on the shared MDSS GIC SPI 83
     volatile uint32_t extVblankWanted;
     volatile uint32_t extVblankCount;
     volatile uint32_t extUnderrunCount;
     volatile uint64_t lastExtVblankAbs;
     void (*volatile extVblankCb)(uint64_t, uint64_t, void *);
     void *volatile extVblankCtx;
-
     sheng_disp_standby_audit audit;
     sheng_disp_standby_audit cachedRow;
 };
 
-// Keep kernel __DATA.__bss minimal (12 bytes total).
+// Keep kernel __DATA.__bss minimal; gMmioReady starts at 1 (bootloader clocks active) until standby gates/sleeps.
 StandbyState *volatile gState;
 volatile uint32_t gStandbyWaitNeeded;
+volatile uint32_t gMmioReady = 1u;
+volatile uint32_t gClocksGating = 0u;
+volatile uint32_t gMmioUsers = 0u;
+
+inline void decMmioUsers() {
+    uint32_t cur = __atomic_load_n(&gMmioUsers, __ATOMIC_RELAXED);
+    while (cur > 0u && !__atomic_compare_exchange_n(
+                           &gMmioUsers, &cur, cur - 1u, true,
+                           __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+    }
+}
+inline bool mmioEnter() {
+    if (__builtin_expect(__atomic_load_n(&gClocksGating, __ATOMIC_ACQUIRE) != 0u, 0)) {
+        return false;
+    }
+    __atomic_fetch_add(&gMmioUsers, 1u, __ATOMIC_SEQ_CST);
+    if (__builtin_expect(__atomic_load_n(&gClocksGating, __ATOMIC_SEQ_CST) != 0u, 0)) {
+        decMmioUsers();
+        return false;
+    }
+    return true;
+}
+inline void mmioExit() {
+    __asm__ volatile("dsb sy" ::: "memory");
+    decMmioUsers();
+}
+
+inline void syncMmioReadyLocked(const StandbyState *st) {
+    if (!st) return;
+    const bool sleeping = st->inSystemSleep ||
+        __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u;
+    const bool hwReady = st->audit.mmio_ready != 0u &&
+        sheng_disp_cbcr_is_running(st->audit.mdp) != 0;
+    const int ready = sheng_disp_mmio_ready_state(
+        st->state, sleeping ? 1 : 0, st->clocksGated ? 1 : 0, hwReady ? 1u : 0u);
+    __atomic_store_n(&gMmioReady, ready ? 1u : 0u, __ATOMIC_RELEASE);
+}
 
 bool mapRegion(Region &r, uint64_t base, uint64_t size, IOOptionBits cache = kIOMapInhibitCache) {
     IODeviceMemory *mem = IODeviceMemory::withRange(base, size);
@@ -252,6 +292,7 @@ void sampleAuditLocked(StandbyState *st) {
                     __atomic_load_n(&st->vblankIrqs[1], __ATOMIC_RELAXED);
     ++a.samples;
     if (a.stage == 1) a.stage = 2;
+    syncMmioReadyLocked(st);
 }
 
 bool captureBaselineIfNeeded(StandbyState *st) {
@@ -453,6 +494,16 @@ void dsiSwReset(StandbyState *st, unsigned i) {
 
 bool gateDispCcClocks(StandbyState *st) {
     const uintptr_t cc = st->dispCc.va;
+    __atomic_store_n(&gMmioReady, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gClocksGating, 1u, __ATOMIC_SEQ_CST);
+    for (unsigned wait = 0; wait < 50u && __atomic_load_n(&gMmioUsers, __ATOMIC_ACQUIRE) != 0u; ++wait) {
+        IOSleep(1);
+    }
+    if (__atomic_load_n(&gMmioUsers, __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_store_n(&gClocksGating, 0u, __ATOMIC_SEQ_CST);
+        st->audit.last_err = -25;
+        return false;
+    }
     unsigned gatedCount = 0;
     for (unsigned idx = 0; idx < SHENG_DISP_CC_GATE_COUNT; ++idx) {
         if ((st->savedCbcrMask & (1u << idx)) == 0u) continue;
@@ -467,12 +518,19 @@ bool gateDispCcClocks(StandbyState *st) {
             ++st->audit.clk_fail;
             st->audit.last_err = -(int32_t)(0x300 + idx);
             // Roll back already-gated branches immediately in reverse order.
+            bool rbOk = true;
             for (int r = (int)idx; r >= 0; --r) {
                 if ((st->savedCbcrMask & (1u << (unsigned)r)) == 0u) continue;
                 const uint32_t rreg = sheng_disp_cc_gate_reg((unsigned)r);
                 wr32(cc, rreg, rd32(cc, rreg) | SHENG_DISP_CC_CBCR_ENABLE);
-                for (unsigned p = 0; p < 500 && (rd32(cc, rreg) & SHENG_DISP_CC_CBCR_CLK_OFF); ++p) IODelay(20);
+                bool on = false;
+                for (unsigned p = 0; p < 500; ++p) {
+                    if ((rd32(cc, rreg) & SHENG_DISP_CC_CBCR_CLK_OFF) == 0u) { on = true; break; }
+                    IODelay(20);
+                }
+                if (!on) rbOk = false;
             }
+            if (rbOk) __atomic_store_n(&gClocksGating, 0u, __ATOMIC_SEQ_CST);
             return false;
         }
         ++gatedCount;
@@ -506,6 +564,7 @@ bool ungateDispCcClocks(StandbyState *st) {
         }
     }
     st->clocksGated = false;
+    if (allOk) __atomic_store_n(&gClocksGating, 0u, __ATOMIC_SEQ_CST);
     st->audit.clk_ungates += ungatedCount;
     return allOk;
 }
@@ -638,8 +697,24 @@ void restoreDsiVideoRegs(StandbyState *st) {
     }
 }
 
+void setupDsiLpCmd(StandbyState *st) {
+    if (&babylon_dsi_cmd_lock) babylon_dsi_cmd_lock();
+    for (unsigned i = 0; i < 2; ++i) {
+        const uintptr_t va = st->dsi[i].va;
+        wr32(va, sheng_dsi_reg_off(SHENG_DSI_XML_CLK_CTRL),
+             st->savedDsiClkCtrl[i] ? st->savedDsiClkCtrl[i] : SHENG_DSI_CLK_CTRL_ENABLE_CLKS);
+        wr32(va, sheng_dsi_reg_off(SHENG_DSI_XML_LANE_CTRL), st->savedDsiLaneCtrl[i]);
+        wr32(va, sheng_dsi_reg_off(SHENG_DSI_XML_CMD_DMA_CTRL),
+             (st->savedDsiCmdDmaCtrl[i] & ~SHENG_DSI_CMD_DMA_BROADCAST_EN) |
+             SHENG_DSI_CMD_DMA_FROM_FB | SHENG_DSI_CMD_DMA_LOW_POWER);
+        wr32(va, sheng_dsi_reg_off(SHENG_DSI_XML_CTRL),
+             sheng_dsi_ctrl_for_lp_cmd(st->savedDsiCtrl[i]));
+    }
+    if (&babylon_dsi_cmd_unlock) babylon_dsi_cmd_unlock();
+    IODelay(200);
+}
 // Executes Stage 1C (and Stage 1D if gateClocks) sleep entry without holding st->lock across sleeps.
-bool executeEnterStandby(StandbyState *st, bool gateClocks) {
+bool executeEnterStandby(StandbyState *st, bool gateClocks, bool forSystemSleep) {
     if (!captureBaselineIfNeeded(st)) {
         st->audit.last_err = -20;
         return false;
@@ -709,11 +784,13 @@ bool executeEnterStandby(StandbyState *st, bool gateClocks) {
     }
     if (&babylon_dsi_cmd_unlock) babylon_dsi_cmd_unlock();
 
-    // 4b. kern.unixnu_panel_bias_sleep: turn panel bias off once it is in SLEEP_IN (video-mode LCD only).
-    if (vidMode && sheng_panel_power_wanted(st->inSystemSleep ? 1 : 0)) (void)sheng_panel_power_off();
+    // 4b. kern.unixnu_panel_bias_sleep: turn panel bias off once it is in SLEEP_IN and nothing scans out
+    //     (video-mode LCD only; use forSystemSleep captured under st->lock so a transient lockscreen frame
+    //     calling standbyWaitAwakeSlow() during WillSleep cannot silently clear bias-cut).
+    if (vidMode && sheng_panel_power_wanted(forSystemSleep ? 1 : 0)) (void)sheng_panel_power_off();
 
     // 5. Stage 1D (disp-standby=3): gate active DISP_CC branch clocks (never AHB / MDSS_GDSC).
-    //    Keep shared MDP clocks running if external DP scanout (CTL_2 / INTF_0) is currently active.
+    //    Keep shared MDP clocks running if external DP scanout (CTL_2/CTL_1 / INTF_0) is currently active.
     if (gateClocks && !(&sheng_dp_dpu_is_active && sheng_dp_dpu_is_active())) {
         if (!gateDispCcClocks(st)) {
             // Stay in Stage 1C soft standby rather than failing the display dark.
@@ -726,8 +803,10 @@ bool executeEnterStandby(StandbyState *st, bool gateClocks) {
     return true;
 }
 
-// Always runs every wake restoration step unconditionally so the panel can never remain stuck dark.
-bool executeExitStandby(StandbyState *st) {
+// Restores clocks, panel cold init (if rails were cut or previous init failed), SLEEP_OUT/DISPLAY_ON, and video timing.
+// If panel cold init fails even after one in-place DSI reset retry, skips SLEEP_OUT/DISPLAY_ON so an uninitialized DSC
+// panel is never driven with garbled pixels; unless finalRestore is set, leaves DSI paused for bounded worker retry.
+bool executeExitStandby(StandbyState *st, bool finalRestore) {
     const uint64_t t0 = mach_absolute_time();
     bool ok = true;
 
@@ -737,31 +816,41 @@ bool executeExitStandby(StandbyState *st) {
     }
 
     // 2. Restore DSI clock/DMA/lane config and enable LP command mode (VID_MODE_EN=0).
-    if (&babylon_dsi_cmd_lock) babylon_dsi_cmd_lock();
-    for (unsigned i = 0; i < 2; ++i) {
-        const uintptr_t va = st->dsi[i].va;
-        wr32(va, sheng_dsi_reg_off(SHENG_DSI_XML_CLK_CTRL),
-             st->savedDsiClkCtrl[i] ? st->savedDsiClkCtrl[i] : SHENG_DSI_CLK_CTRL_ENABLE_CLKS);
-        wr32(va, sheng_dsi_reg_off(SHENG_DSI_XML_LANE_CTRL), st->savedDsiLaneCtrl[i]);
-        wr32(va, sheng_dsi_reg_off(SHENG_DSI_XML_CMD_DMA_CTRL),
-             (st->savedDsiCmdDmaCtrl[i] & ~SHENG_DSI_CMD_DMA_BROADCAST_EN) |
-             SHENG_DSI_CMD_DMA_FROM_FB | SHENG_DSI_CMD_DMA_LOW_POWER);
-        wr32(va, sheng_dsi_reg_off(SHENG_DSI_XML_CTRL),
-             sheng_dsi_ctrl_for_lp_cmd(st->savedDsiCtrl[i]));
-    }
-    if (&babylon_dsi_cmd_unlock) babylon_dsi_cmd_unlock();
-    IODelay(200);
+    setupDsiLpCmd(st);
 
-    // 2b. A panel whose bias went off comes up from cold first (video-mode LCD only).
-    if (!st->vblankCmdMode && sheng_panel_power_is_off()) {
-        if (sheng_panel_power_on(panelSend, st) != 0) ok = false;
+    // 2b. A panel whose bias went off (or whose prior cold init failed) comes up from cold first (video-mode LCD only):
+    //     rails, reset pulses, init sequence with the DSC picture parameter set (ShengPanelPower.cpp).
+    bool panelInitFailed = false;
+    if (!st->vblankCmdMode && sheng_panel_power_needs_init()) {
+        int initRc = sheng_panel_power_on(panelSend, st);
+        if (initRc != 0) {
+            IOLog("sheng disp standby: panel cold init failed (%d), resetting DSI and retrying once\n", initRc);
+            dsiSwReset(st, 0u);
+            dsiSwReset(st, 1u);
+            setupDsiLpCmd(st);
+            initRc = sheng_panel_power_on(panelSend, st);
+        }
+        if (initRc != 0) {
+            ok = false;
+            panelInitFailed = true;
+            st->audit.last_err = -23;
+            IOLog("sheng disp standby: panel cold init retry failed (%d), skipping SLEEP_OUT/DISPLAY_ON\n", initRc);
+        }
     }
 
-    // 3. Send Dual-DSI LP DCS 0x11 (SLEEP_OUT) -> 120 ms -> 0x29 (DISPLAY_ON) -> 20 ms.
-    if (!sendDualDsiDcsShort(st, SHENG_MIPI_DCS_EXIT_SLEEP_MODE, false)) {
-        ok = false;
+    // 3. Send Dual-DSI LP DCS 0x11 (SLEEP_OUT) -> 120 ms -> 0x29 (DISPLAY_ON) -> 20 ms only when panel is initialized.
+    if (panelInitFailed && !finalRestore) {
+        // Leave DSI paused (with DISP_CC clocks ungated) while standbyWorkerThread performs bounded recovery retries.
+        dsiSwReset(st, 0u);
+        dsiSwReset(st, 1u);
+        return false;
     }
-    IOSleep(120);
+    if (!panelInitFailed) {
+        if (!sendDualDsiDcsShort(st, SHENG_MIPI_DCS_EXIT_SLEEP_MODE, false)) {
+            ok = false;
+        }
+        IOSleep(120);
+    }
 
     if (st->vblankCmdMode) {
         // Dual-OLED CMD mode (babylon): wake ONLY the active display panel and restore its OLED DBV.
@@ -789,10 +878,12 @@ bool executeExitStandby(StandbyState *st) {
         if (&babylon_dsi_cmd_unlock) babylon_dsi_cmd_unlock();
         if (&sheng_dpu9_reset_layout) sheng_dpu9_reset_layout();
     } else {
-        if (!sendDualDsiDcsShort(st, SHENG_MIPI_DCS_SET_DISPLAY_ON, false)) {
-            ok = false;
+        if (!panelInitFailed) {
+            if (!sendDualDsiDcsShort(st, SHENG_MIPI_DCS_SET_DISPLAY_ON, false)) {
+                ok = false;
+            }
+            IOSleep(20);
         }
-        IOSleep(20);
 
         // 4. Switch Dual-DSI back to exact bootloader video+cmd mode (0x1f7).
         for (unsigned i = 0; i < 2; ++i) {
@@ -831,13 +922,15 @@ bool executeExitStandby(StandbyState *st) {
 
     vblankResume(st);
     // 6. Notify TouchProbe TDDI guard to confirm THP scanning is live.
-    if (&sheng_touch_post_display_wake) {
+    if (!panelInitFailed && &sheng_touch_post_display_wake) {
         sheng_touch_post_display_wake();
     }
 
     const uint64_t ms = elapsedUs(t0) / 1000ull;
     st->audit.last_wake_ms = ms > 0xffffffffu ? 0xffffffffu : static_cast<uint32_t>(ms);
-    ++st->audit.wakes;
+    if (!panelInitFailed) {
+        ++st->audit.wakes;
+    }
     return ok;
 }
 
@@ -850,22 +943,24 @@ void standbyWorkerThread(void *arg, wait_result_t) {
     for (;;) {
         IOLockLock(st->lock);
         uint32_t action = SHENG_DISP_ACTION_NONE;
+        bool actionForSystemSleep = false;
+        bool actionFinalRestore = false;
         uint64_t sleepDeadline = 0;
 
         for (;;) {
             // In CMD-mode Dual-OLED (babylon), only enter deep display standby during PM system sleep so brief
             // awake blanking, lockscreen veil, and fold-switch transitions never stall on gated DISP_CC clocks.
             const bool effWantOff = st->vblankCmdMode ? false : st->wantOff;
-            const bool sysSleep = st->inSystemSleep ||
-                (&sheng_system_sleeping && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u);
-            const bool targetSleep = effWantOff || sysSleep;
+            const bool sysSleeping = st->inSystemSleep ||
+                __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u;
+            const bool targetSleep = effWantOff || sysSleeping;
             const struct sheng_disp_standby_decision d = sheng_disp_standby_plan(
-                st->mode, st->state, effWantOff ? 1 : 0, sysSleep ? 1 : 0, st->audit.consec_timeouts);
+                st->mode, st->state, effWantOff ? 1 : 0, sysSleeping ? 1 : 0, st->audit.consec_timeouts);
 
             if (d.action == SHENG_DISP_ACTION_ENTER_SOFT || d.action == SHENG_DISP_ACTION_ENTER_CLKGATE) {
                 // Honor 500 ms debounce on screen-off (skip debounce on urgent system WillSleep).
                 const uint64_t now = mach_absolute_time();
-                if (!sysSleep && targetSleep && st->offRequestedAt != 0 &&
+                if (!sysSleeping && targetSleep && st->offRequestedAt != 0 &&
                     now < st->offRequestedAt + debounceAbs) {
                     sleepDeadline = st->offRequestedAt + debounceAbs;
                     assert_wait_deadline(reinterpret_cast<event_t>(&st->workEvent), THREAD_UNINT, sleepDeadline);
@@ -876,18 +971,24 @@ void standbyWorkerThread(void *arg, wait_result_t) {
                 }
                 st->state = d.next_state;
                 __atomic_store_n(&gStandbyWaitNeeded, 1u, __ATOMIC_RELEASE);
+                __atomic_store_n(&gMmioReady, 0u, __ATOMIC_RELEASE);
+                actionForSystemSleep = sysSleeping;
                 action = d.action;
                 break;
             }
             if (d.action == SHENG_DISP_ACTION_EXIT_SOFT || d.action == SHENG_DISP_ACTION_EXIT_CLKGATE ||
                 d.action == SHENG_DISP_ACTION_ABORT_TO_AWAKE) {
                 st->state = d.next_state;
+                syncMmioReadyLocked(st);
+                actionFinalRestore = (d.action == SHENG_DISP_ACTION_ABORT_TO_AWAKE) ||
+                    (st->audit.consec_timeouts + 1u >= SHENG_DISP_STANDBY_MAX_TIMEOUTS);
                 action = d.action;
                 break;
             }
             if (d.next_state == SHENG_DISP_STATE_FAULTED && st->state != SHENG_DISP_STATE_FAULTED) {
                 st->state = SHENG_DISP_STATE_FAULTED;
                 __atomic_store_n(&gStandbyWaitNeeded, 0u, __ATOMIC_RELEASE);
+                syncMmioReadyLocked(st);
                 thread_wakeup(reinterpret_cast<event_t>(&st->awakeEvent));
             }
             assert_wait(reinterpret_cast<event_t>(&st->workEvent), THREAD_UNINT);
@@ -898,7 +999,7 @@ void standbyWorkerThread(void *arg, wait_result_t) {
         IOLockUnlock(st->lock);
 
         if (action == SHENG_DISP_ACTION_ENTER_SOFT || action == SHENG_DISP_ACTION_ENTER_CLKGATE) {
-            const bool ok = executeEnterStandby(st, action == SHENG_DISP_ACTION_ENTER_CLKGATE);
+            const bool ok = executeEnterStandby(st, action == SHENG_DISP_ACTION_ENTER_CLKGATE, actionForSystemSleep);
             IOLockLock(st->lock);
             if (ok) {
                 st->state = SHENG_DISP_STATE_ASLEEP;
@@ -918,34 +1019,33 @@ void standbyWorkerThread(void *arg, wait_result_t) {
             IOLockUnlock(st->lock);
         } else if (action == SHENG_DISP_ACTION_EXIT_SOFT || action == SHENG_DISP_ACTION_EXIT_CLKGATE ||
                    action == SHENG_DISP_ACTION_ABORT_TO_AWAKE) {
-            const bool ok = executeExitStandby(st);
+            const bool ok = executeExitStandby(st, actionFinalRestore);
             IOLockLock(st->lock);
-            if (action == SHENG_DISP_ACTION_ABORT_TO_AWAKE) {
-                st->state = SHENG_DISP_STATE_FAULTED;
-            } else {
-                if (ok) {
-                    st->audit.consec_timeouts = 0u;
-                    st->state = SHENG_DISP_STATE_AWAKE;
-                } else {
-                    ++st->audit.consec_timeouts;
-                    st->state = st->audit.consec_timeouts >= SHENG_DISP_STANDBY_MAX_TIMEOUTS
-                        ? SHENG_DISP_STATE_FAULTED : SHENG_DISP_STATE_AWAKE;
-                }
+            const struct sheng_disp_exit_result er = sheng_disp_standby_after_exit(
+                action, ok ? 1 : 0, sheng_panel_power_needs_init(), st->audit.consec_timeouts);
+            st->audit.consec_timeouts = er.next_consec_timeouts;
+            st->state = er.next_state;
+            if (er.clear_wait_needed) {
+                __atomic_store_n(&gStandbyWaitNeeded, 0u, __ATOMIC_RELEASE);
             }
-            __atomic_store_n(&gStandbyWaitNeeded, 0u, __ATOMIC_RELEASE);
             sampleAuditLocked(st);
             st->cachedRow = st->audit;
-            thread_wakeup(reinterpret_cast<event_t>(&st->awakeEvent));
+            if (!er.need_retry) {
+                thread_wakeup(reinterpret_cast<event_t>(&st->awakeEvent));
+            }
             IOLockUnlock(st->lock);
+            if (er.need_retry) {
+                IOSleep(50);
+            }
         }
     }
 }
 
-void standbyWaitAwakeSlow() {
+bool standbyWaitAwakeSlow() {
     StandbyState *st = __atomic_load_n(&gState, __ATOMIC_ACQUIRE);
     if (!st || !st->lock || !st->workerStarted) {
         __atomic_store_n(&gStandbyWaitNeeded, 0u, __ATOMIC_RELEASE);
-        return;
+        return true;
     }
     uint64_t timeoutAbs = 0;
     nanoseconds_to_absolutetime(1500ull * NSEC_PER_MSEC, &timeoutAbs);
@@ -953,21 +1053,23 @@ void standbyWaitAwakeSlow() {
 
     IOLockLock(st->lock);
     const bool sysSleepNow = st->inSystemSleep ||
-        (&sheng_system_sleeping && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u);
-    if (sysSleepNow && !st->clocksGated) {
-        // Late lockscreen/Compositor frame while PM system sleep is active (DISP_CC still clocked): do not wake the display mid-sleep.
+        __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u;
+    const uint32_t plan = sheng_disp_wait_awake_plan(st->mode, st->state, sysSleepNow ? 1 : 0);
+    if (plan == SHENG_DISP_WAIT_SKIP_FLIP) {
+        // Platform sleep holds the display down until explicit wake_async(); never cancel inSystemSleep
+        // or wake the panel for a late lockscreen frame. Caller skips gated DPU MMIO and retires cleanly.
         IOLockUnlock(st->lock);
-        return;
+        return false;
     }
     st->wantOff = false;
     st->offRequestedAt = 0;
-    if (st->state == SHENG_DISP_STATE_AWAKE || st->state == SHENG_DISP_STATE_FAULTED) {
+    if (plan == SHENG_DISP_WAIT_PROCEED) {
         __atomic_store_n(&gStandbyWaitNeeded, 0u, __ATOMIC_RELEASE);
         IOLockUnlock(st->lock);
-        return;
+        return true;
     }
     thread_wakeup(reinterpret_cast<event_t>(&st->workEvent));
-    while (st->state != SHENG_DISP_STATE_AWAKE && st->state != SHENG_DISP_STATE_FAULTED) {
+    while (st->state != SHENG_DISP_STATE_AWAKE && st->state != SHENG_DISP_STATE_FAULTED && !st->inSystemSleep) {
         if (mach_absolute_time() >= deadline) {
             IOLog("sheng disp standby: wait_awake timed out in state %u\n", st->state);
             break;
@@ -977,20 +1079,20 @@ void standbyWaitAwakeSlow() {
         thread_block(THREAD_CONTINUE_NULL);
         IOLockLock(st->lock);
     }
-    // A screen already off before the sleep began entered its standby awake: kern.unixnu_panel_bias_sleep=1 takes the bias off now
-    // (the panel is in SLEEP_IN and the worker idle; only the rails and the reset move).
-    if (st->state == SHENG_DISP_STATE_ASLEEP && sheng_panel_power_wanted(1)) (void)sheng_panel_power_off();
+    const bool canFlip = !st->inSystemSleep && !st->clocksGated &&
+        (st->state == SHENG_DISP_STATE_AWAKE || st->state == SHENG_DISP_STATE_FAULTED);
     IOLockUnlock(st->lock);
+    return canFlip;
 }
 } // namespace
 
 extern "C" void sheng_display_standby_probe(void) {
     if (__atomic_load_n(&gState, __ATOMIC_ACQUIRE) != nullptr) return;
-    unsigned mode = 0, vblankEn = 0, dpLvl = 0;
+    unsigned mode = 0, vblankEn = 0, dpLevel = 0;
     (void)PE_parse_boot_argn("disp-standby", &mode, sizeof mode);
     (void)PE_parse_boot_argn("dpu-vblank", &vblankEn, sizeof vblankEn);
-    (void)PE_parse_boot_argn("dp", &dpLvl, sizeof dpLvl);
-    if (mode == 0u && vblankEn == 0u && dpLvl < 3u) return;
+    (void)PE_parse_boot_argn("dp", &dpLevel, sizeof dpLevel);
+    if (mode == 0u && vblankEn == 0u && dpLevel < 3u) return;
     if (mode > SHENG_DISP_MODE_MAX) mode = SHENG_DISP_MODE_MAX;
 
     StandbyState *st = static_cast<StandbyState *>(IOMallocData(sizeof(StandbyState)));
@@ -1059,7 +1161,7 @@ extern "C" void sheng_display_standby_probe(void) {
         }
     }
 
-    if ((vblankEn != 0u || dpLvl >= 3u) && &armcpu_spi_attach && st->mdss.va && st->mdp.va) {
+    if ((vblankEn != 0u || dpLevel >= 3u) && &armcpu_spi_attach && st->mdss.va && st->mdp.va) {
         const bool cmdMode = st->vblankCmdMode;
         if (vblankEn != 0u) {
             if (cmdMode) {
@@ -1083,14 +1185,19 @@ extern "C" void sheng_display_standby_probe(void) {
             }
             vblankDisableAllHw(st);
         }
+        // Mask and clear external DP INTF_0 VSYNC/UNDERRUN before attaching shared GIC SPI 83.
+        const uint32_t extIrqBits = SHENG_DISP_MDP_IRQ_INTF0_VSYNC | SHENG_DISP_MDP_IRQ_INTF0_UNDERRUN;
+        wr32(st->mdp.va, SHENG_DISP_MDP_INTR_EN, rd32(st->mdp.va, SHENG_DISP_MDP_INTR_EN) & ~extIrqBits);
+        wr32(st->mdp.va, SHENG_DISP_MDP_INTR_CLEAR, extIrqBits);
         if (armcpu_spi_attach(SHENG_DISP_MDSS_GIC_INTID, false, mdssVblankIrq, st, nullptr, nullptr) == 0) {
             st->extIrqReady = true;
             if (vblankEn != 0u) {
                 st->vblankEnabled = true;
                 st->audit.vblank_enabled = 1u;
             }
-            IOLog("sheng disp vblank: attached GIC SPI %u (%s INTF_1+INTF_2, ext INTF_0 ready)\n",
-                  SHENG_DISP_MDSS_GIC_INTID, cmdMode ? "CMD TEAR_RD_PTR" : "VID VSYNC");
+            IOLog("sheng disp vblank: attached GIC SPI %u (%s INTF_1+INTF_2, ext INTF_0=%u)\n",
+                  SHENG_DISP_MDSS_GIC_INTID, cmdMode ? "CMD TEAR_RD_PTR" : "VID VSYNC",
+                  dpLevel >= 3u ? 1u : 0u);
         }
     }
 
@@ -1113,10 +1220,15 @@ extern "C" int sheng_display_standby_control(int set, int value) {
     if (value < static_cast<int>(SHENG_DISP_MODE_SOFT)) {
         st->wantOff = false;
         st->offRequestedAt = 0;
+        if (st->state == SHENG_DISP_STATE_AWAKE && !st->inSystemSleep) {
+            __atomic_store_n(&gStandbyWaitNeeded, 0u, __ATOMIC_RELEASE);
+            syncMmioReadyLocked(st);
+        }
     } else if (st->state == SHENG_DISP_STATE_FAULTED) {
         // Explicit root sysctl write resets faulted state for a fresh test.
         st->audit.consec_timeouts = 0u;
         st->state = SHENG_DISP_STATE_AWAKE;
+        syncMmioReadyLocked(st);
     }
     thread_wakeup(reinterpret_cast<event_t>(&st->workEvent));
     IOLockUnlock(st->lock);
@@ -1131,21 +1243,50 @@ extern "C" void sheng_display_standby_notify(bool off) {
         if (!st->wantOff) {
             st->wantOff = true;
             st->offRequestedAt = mach_absolute_time();
+            if (st->mode >= SHENG_DISP_MODE_SOFT && st->state != SHENG_DISP_STATE_FAULTED) {
+                __atomic_store_n(&gStandbyWaitNeeded, 1u, __ATOMIC_RELEASE);
+            }
             thread_wakeup(reinterpret_cast<event_t>(&st->workEvent));
         }
     } else {
         st->wantOff = false;
         st->offRequestedAt = 0;
-        if (st->state != SHENG_DISP_STATE_AWAKE) {
+        if (st->state == SHENG_DISP_STATE_AWAKE && !st->inSystemSleep) {
+            __atomic_store_n(&gStandbyWaitNeeded, 0u, __ATOMIC_RELEASE);
+        } else if (st->state != SHENG_DISP_STATE_AWAKE) {
             thread_wakeup(reinterpret_cast<event_t>(&st->workEvent));
         }
     }
     IOLockUnlock(st->lock);
 }
 
-extern "C" void sheng_display_standby_wait_awake(void) {
-    if (__builtin_expect(__atomic_load_n(&gStandbyWaitNeeded, __ATOMIC_ACQUIRE) == 0u, 1)) return;
-    standbyWaitAwakeSlow();
+extern "C" bool sheng_display_standby_wait_awake(void) {
+    if (__builtin_expect(__atomic_load_n(&gStandbyWaitNeeded, __ATOMIC_ACQUIRE) == 0u, 1)) return true;
+    return standbyWaitAwakeSlow();
+}
+
+// Lock-free, side-effect-free hardware MMIO readiness check for display flip/MMIO callers.
+// Never locks, sleeps, or clears wantOff. With disp-standby=0 the display clocks stay alive
+// during system sleep, so report the hardware as ready and let the last display-sleep swap
+// retire instead of stalling CoreAnimation for its 5 s SwapWait timeout. In standby modes the
+// sleep quiesce clears gMmioReady and arms gStandbyWaitNeeded before gating clocks.
+extern "C" bool sheng_display_standby_mmio_ready(void) {
+    if (__builtin_expect(__atomic_load_n(&gMmioReady, __ATOMIC_ACQUIRE) == 0u, 0)) return false;
+    if (__builtin_expect(__atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u, 0))
+        return __atomic_load_n(&gStandbyWaitNeeded, __ATOMIC_ACQUIRE) == 0u;
+    return true;
+}
+
+extern "C" bool sheng_display_standby_clocks_gated(void) {
+    return __atomic_load_n(&gClocksGating, __ATOMIC_ACQUIRE) != 0u;
+}
+
+extern "C" bool sheng_display_standby_mmio_enter(void) {
+    return mmioEnter();
+}
+
+extern "C" void sheng_display_standby_mmio_exit(void) {
+    mmioExit();
 }
 
 extern "C" void sheng_display_standby_sleep_quiesce(void) {
@@ -1160,8 +1301,10 @@ extern "C" void sheng_display_standby_sleep_quiesce(void) {
         IOLockUnlock(st->lock);
         return;
     }
-    __atomic_store_n(&gStandbyWaitNeeded, 1u, __ATOMIC_RELEASE);
     st->inSystemSleep = true;
+    __atomic_store_n(&gStandbyWaitNeeded, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gMmioReady, 0u, __ATOMIC_RELEASE);
+    thread_wakeup(reinterpret_cast<event_t>(&st->awakeEvent));
     thread_wakeup(reinterpret_cast<event_t>(&st->workEvent));
     while (st->state != SHENG_DISP_STATE_ASLEEP && st->state != SHENG_DISP_STATE_FAULTED) {
         if (mach_absolute_time() >= deadline) break;
@@ -1171,8 +1314,8 @@ extern "C" void sheng_display_standby_sleep_quiesce(void) {
         IOLockLock(st->lock);
     }
     // A screen already off before the sleep began entered its standby awake: kern.unixnu_panel_bias_sleep=1 takes the bias off now
-    // (the panel is in SLEEP_IN and the worker idle; only the rails and the reset move).
-    if (st->state == SHENG_DISP_STATE_ASLEEP && sheng_panel_power_wanted(1)) (void)sheng_panel_power_off();
+    // (video-mode LCD only; the panel is in SLEEP_IN and the worker idle; only the rails and the reset move).
+    if (!st->vblankCmdMode && st->state == SHENG_DISP_STATE_ASLEEP && sheng_panel_power_wanted(1)) (void)sheng_panel_power_off();
     // If display standby ran earlier while external DP (INTF_0) was active, DISP_CC gating was deferred;
     // now that sheng_dp_sleep_quiesce() has stopped INTF_0, gate DISP_CC before deep sleep.
     if (st->state == SHENG_DISP_STATE_ASLEEP && st->mode >= SHENG_DISP_MODE_CLKGATE &&
@@ -1187,7 +1330,10 @@ extern "C" void sheng_display_standby_wake_async(void) {
     if (!st || !st->lock || !st->workerStarted) return;
     IOLockLock(st->lock);
     st->inSystemSleep = false;
-    if (st->state != SHENG_DISP_STATE_AWAKE) {
+    syncMmioReadyLocked(st);
+    if (st->state == SHENG_DISP_STATE_AWAKE && !st->wantOff) {
+        __atomic_store_n(&gStandbyWaitNeeded, 0u, __ATOMIC_RELEASE);
+    } else if (st->state != SHENG_DISP_STATE_AWAKE) {
         thread_wakeup(reinterpret_cast<event_t>(&st->workEvent));
     }
     IOLockUnlock(st->lock);

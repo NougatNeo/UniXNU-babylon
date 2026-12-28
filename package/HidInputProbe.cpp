@@ -27,6 +27,8 @@ extern "C" IOService *native_hid_pen_allocate(void);
 extern "C" IOService *native_hid_pen_pointer_allocate(void);
 extern "C" void babylon_als_static_init(void) __asm__("__GLOBAL__sub_I_BabylonAlsService.cpp");
 extern "C" IOService *babylon_als_service_allocate(void);
+extern "C" void sheng_als_hid_static_init(void) __asm__("__GLOBAL__sub_I_ShengAlsHidService.cpp") __attribute__((weak_import));
+extern "C" IOService *sheng_als_hid_allocate(void) __attribute__((weak_import));
 #endif
 extern "C" {
 extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
@@ -269,12 +271,11 @@ void native_hid_input_probe(void) {
                         if(attached)device->detach(resource);
                         OSSafeReleaseNULL(device);native_hid_input_object=0;
                     }
-                    if(started) {
-                        thread_t guard=nullptr;
-                        if(kernel_thread_start(digitizerPairGuard,device,&guard)==KERN_SUCCESS)thread_deallocate(guard);
-                    }
                     unsigned touchHid=0;
                     unsigned split=0;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+                    split=1;
+#endif
                     PE_parse_boot_argn("touch-split",&split,sizeof(split));
                     if(started && split==1 && PE_parse_boot_argn("touch-hid",&touchHid,sizeof(touchHid)) && touchHid==1) {
                         // Separate digitizer service (primary usage Digitizer/Touch Screen, Built-In).
@@ -296,8 +297,6 @@ void native_hid_input_probe(void) {
                             outerTouch->detach(resource);OSSafeReleaseNULL(outerTouch);
                         }
                     }
-#endif
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
                     unsigned pen = 0;
                     if (started && PE_parse_boot_argn("touch-pen", &pen, sizeof pen) && pen == 1) {
                         IOService *pointer=native_hid_pen_pointer_allocate();
@@ -313,7 +312,12 @@ void native_hid_input_probe(void) {
                             OSSafeReleaseNULL(devicePen);
                         }
                     }
-#else
+#endif
+                    if(started && split!=1) {
+                        thread_t guard=nullptr;
+                        if(kernel_thread_start(digitizerPairGuard,device,&guard)==KERN_SUCCESS)thread_deallocate(guard);
+                    }
+#if !(defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX)
                     unsigned buttons = 0;
                     if (started && native_hid_power_key_allocate &&
                         PE_parse_boot_argn("buttons", &buttons, sizeof buttons) && buttons == 1) {
@@ -349,6 +353,23 @@ void native_hid_input_probe(void) {
                     }
                 } else {
                     IOLog("babylon-als: postModLoad failed rc=%d\n", alsMetaStatus);
+                }
+            }
+        }
+        unsigned alsMode = 0;
+        if (resource && native_hid_class_sizes[2] == 200 &&
+            &sheng_als_hid_static_init && &sheng_als_hid_allocate &&
+            PE_parse_boot_argn("als", &alsMode, sizeof(alsMode)) && alsMode != 0) {
+            void *alsHandle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+            if (alsHandle) {
+                sheng_als_hid_static_init();
+                if (OSMetaClass::postModLoad(alsHandle) == 0) {
+                    IOService *als = sheng_als_hid_allocate();
+                    const bool alsAttached = als && als->metaCast("IOHIDEventService") && als->init() && als->attach(resource);
+                    if (!alsAttached || !als->start(resource)) {
+                        if (alsAttached) als->detach(resource);
+                        OSSafeReleaseNULL(als);
+                    }
                 }
             }
         }

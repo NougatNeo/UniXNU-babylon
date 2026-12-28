@@ -22,6 +22,11 @@ static void babylon_clear_stale_fastboot(void);
 
 // Physical windows from the sheng devicetree (spmi@c400000 reg, reg-names core/chnls/obsrvr/cnfg).
 enum {SpmiCore = 0xc400000, SpmiCoreSize = 0x3000, SpmiObsrvr = 0xc440000, SpmiChnls = 0xc500000, SpmiCnfg = 0xc42d000, SpmiCnfgSize = 0x4000};
+static uint64_t boot_reset_page_size(void) {return (uint64_t)PAGE_SIZE;}
+static uint64_t boot_reset_page_round(uint64_t size) {
+  const uint64_t mask = boot_reset_page_size() - 1u;
+  return (size + mask) & ~mask;
+}
 enum {PsciVersion = 0x84000000u, PsciFeatures = 0x8400000au, PsciSystemReset = 0x84000009u, PsciSystemReset2_32 = 0x84000012u,
       PsciSystemReset2_64 = 0xc4000012u};
 
@@ -76,10 +81,10 @@ struct io_win {
   vm_size_t len;
 };
 static volatile uint32_t *map_win(struct io_win *w, uint64_t phys, uint64_t size) {
-  const uint64_t mask = (uint64_t)PAGE_SIZE - 1u;
+  const uint64_t mask = boot_reset_page_size() - 1u;
   const uint64_t off = phys & mask;
   const vm_offset_t base = (vm_offset_t)(phys - off);
-  const vm_size_t len = (vm_size_t)((off + size + mask) & ~mask);
+  const vm_size_t len = (vm_size_t)boot_reset_page_round(off + size);
   const vm_offset_t raw = ml_io_map_unmappable(base, len, 7);
   if (!raw) return NULL;
   w->raw = raw;
