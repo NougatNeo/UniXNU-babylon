@@ -1,240 +1,215 @@
-# Xiaomi MIX Fold 3 (`babylon`) · 原生 macOS 27.3 折叠屏双系统移植
+# UniXNU babylon
 
-> **不是远程桌面、VNC 或模拟器。**  
-> 本仓库为 **Xiaomi MIX Fold 3（代号 `babylon`，骁龙 8 Gen 2 / Qualcomm SM8550，16 GB LPDDR5X，512 GB UFS 4.0）** 提供基于 [UniXNU](https://github.com/UniXNU/UniXNU) 与 [UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common) 的**裸金属原生 ARM64e macOS 27.3（`macos-27.3-26C5035r`）** 完整板级支持——支持**内外折叠双 OLED 屏原生 60/120 Hz 热切与真·原彩/夜览**、**Spectra 680 四摄 + 纯内核 Virtual UVC 1.1**、**USB-C OTG 外设直连**、**小米 67W Mi-PPS 加密快充**、**Wi-Fi 7 + 原生 AirDrop**、**侧边指纹 + 触控/虚拟键盘套件**，以及**脱离电脑线的无损 HyperOS ↔ macOS 双系统**。
+**English** | [简体中文](README.zh-CN.md)
 
-详细逐波次移植日志、硬件寄存器契约与踩坑速查见 [PORTING_NOTES.md](PORTING_NOTES.md)。
+Part of [UniXNU](https://github.com/UniXNU/UniXNU). Xiaomi MIX Fold 3 (`babylon`, Qualcomm SM8550, 16 GB LPDDR5X, 512 GB UFS 4.0), built on [UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common), the [UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) baseline, the community [UniXNU-babylon](https://github.com/J3n5en/UniXNU-babylon) base, and the [UniXNU-fuxi](https://github.com/UniXNU/UniXNU-fuxi) cellular stack.
 
----
+Target: **iPadOS 27.0.1 (`24A446`, iPad17,3 / J820AP, XNU 12377.121.6)** by default (16 KiB CPU / 4 KiB GPU hybrid, `NativeMetal`, DPU 9.0 dual-OLED scanout, pure-kernel UFS/audio/display/USB/Wi-Fi/Bluetooth/camera, and the newly merged SDX70/Mav25 cellular stack), plus the **macOS 27.3 (`26C5035r`)** override. Android HyperOS dual-boot is preserved on the shared 512 GB `userdata`.
 
-## 核心亮点
+The structured hardware record is [porting.toml](porting.toml); each area carries its own completion level and evidence. Detailed bring-up notes are in [PORTING_NOTES.md](PORTING_NOTES.md).
 
-1. **折叠双 OLED 屏全链路原生体验**：内屏 `2160×1916`（DSI0）+ 外屏 `1080×2520`（DSI1）零拷贝 DPU 9.0 直扫，支持原生「系统设置 → 显示器」及控制中心 **60 / 120 Hz 双档零闪烁热切**、原生 Clamshell 合盖切屏、DPU 9.0 DSPP 硬件夜览与 Gamma-2.2 物理补偿**真·原彩显示（True Tone）**，以及 DSI 5-lane ULPS 休眠与唤醒背光竞态加固。
-2. **Spectra 680 四摄 + 纯内核 Virtual UVC 1.1（SIP ON）**：裸金属驱动内/外前置 `OV20B`、后置 50MP 主摄 `IMX800`（C-PHY 3-Trio + `DW9800V` 对焦）与后置超广角 `OV13B10`；内置 **4-Slice 多线程并行 ISP（`11.6 ms/帧`）** 与**纯内核 Virtual UVC 1.1**，在开启 SIP 下由苹果原厂 `UVCAssistant` 直接接管 3 颗原生摄像头，前置镜头自动跟随开合盖切换。
-3. **满血旗舰外设与生态**：Adreno 740 `NativeMetal`（同步上游最新）、`QcomIris` AV1/VP9/HEVC/H.264 硬解与 AVC/HEVC 硬编、UFS 4.0 Gear 5 2-lane（实测 **`882.5 MB/s` 写 / `1345.7 MB/s` 读**）、WCN7850 Wi-Fi 7 + 原生 AirDrop (`awdl0`) + 蓝牙、**USB-C OTG 外接键盘实机打通**、双电芯 **67W Mi-PPS 加密快充** + 80% 硬件旁路限充、侧边指纹 (`fpc1020` + QSEE) 与 48 kHz 麦克风 RNNoise 实时降噪。
-4. **零写盘尝鲜 + 脱线无损双系统**：日常开发可先用 `fastboot boot` 纯内存引导零风险验证；验证通过后刷入独立双系统 `boot_a`（保留字节一致的原厂 HyperOS 内核），出门不带线即可在 **270° 纯黑 Apple Startup Manager** 选单或 macOS 桌面一键切换 `MacOS` / `HyperOS`。
+> **Verification levels:** The base tablet features were verified on hardware by the upstream babylon port and are recorded in [porting.toml](porting.toml). The SDX70/Mav25 cellular stack added in this repository is **merged from UniXNU-fuxi and not yet built or booted on babylon**; treat it as experimental until its record moves past `planned`.
 
----
+## Status
 
-## 硬件与系统能力适配总览表（RC9 实机已验证）
-
-| 子系统 | 硬件芯片 / 平台 | 状态 | 实现细节与实测基线 |
-| --- | --- | --- | --- |
-| **CPU & 安全加密** | Qualcomm SM8550（1×X3 + 4×A715/A710 + 3×A510） | 已完备 | 8 核 SMP（SPI/Self IPI）、动态调频（`kern.unixnu_cpufreq`）、TSENS 温控、ARMv8 硬件加密、16 KiB CPU + 4 KiB GPU 混合页表；静置 CPU `8.2%–8.4%`、SoC `45–48°C` |
-| **内存** | 16 GB LPDDR5X | 已完备 | macOS 可用 **`15.10 GiB`**，压缩内存上限可控（`vm_compression_limit=163840`），静置可用内存余量 `86%` |
-| **GPU 图形加速** | Qualcomm Adreno 740 | 已完备 | `NativeMetal`（同步上游 `24d1597` PR #84–#88 + A740 UBWC 4.0 compute sync + `MTLHeap` 跨布局屏障 + `MTLViewport [0,1]` 深度钳位），硬件 DCVS 调频与温控 |
-| **双 OLED 显示与刷新率** | 内屏 `2160×1916` (DSI0) + 外屏 `1080×2520` (DSI1) | 已完备 | DPU 9.0 零拷贝直扫（`VIG0+VIG1/CTL0` 内屏、`VIG2/CTL1` 外屏独立 `external-0`）；内外屏对称发布原生 **`60 / 120 Hz` 双档 `TimingElements`（`1000/1002`）** + `setDigitalOutMode()` WorkLoop 串行化 + `gopDirectPipeline` 节流封堵 + `CGDisplaySetDisplayMode(kCGConfigureForSession)` 零闪烁切频；原生 Clamshell 合盖切屏、DSI 5-lane ULPS、唤醒/切屏背光竞态加固，以及**纯电池合盖深睡/息屏电源键直唤外屏**（`IOPMrootDomain` + `ShengSleep`/`ButtonProbe` + `powerd` `text_fixups`） |
-| **硬件夜览 & 原彩显示** | SM8550 DPU 9.0 DSPP PCC v4.0 + 3× AMS 光谱传感器 | 已完备 | 内屏 `DSPP0+1/CTL0` + 外屏 `DSPP2/CTL1`（IOMFB slot 309）+ 纯整数 65 点 Q16.16 **Gamma-2.2 OLED 补偿**；ADSP 四路光谱融合经内核 `BabylonAlsService : IOHIDEventService` 直喂 `CoreBrightness`（`babylon-truetone=1`，SIP ON 原生生效，无需守护进程） |
-| **视频硬解 / 硬编** | Qualcomm Iris (`QcomIris`) | 已完备 | AV1 / VP9 / HEVC / H.264 硬件解码（`PICTURE_NOSHOW` 回收）+ AVC / HEVC 硬件编码（`4 MiB` `VtParavirt` 队列、码率/GOP/帧率/强制关键帧） |
-| **摄像头 & Virtual UVC** | Spectra 680 四摄（`OV20B`×2 + `IMX800` + `OV13B10`） | 已完备 | 散聚非连续 `apps_smmu` DMA + **内核 4-Slice 并行 ISP（`11.6 ms/帧`、100% bit-exact）** + **纯内核 Virtual UVC 1.1（`stage=11`）**，在 SIP ON 下通过苹果原厂 `UVCAssistant` 暴露 3 颗原生 USB 摄像头（前置自动跟随折叠开合切换内外屏 `OV20B`、后置 50MP `IMX800` C-PHY + `DW9800V` 对焦、后置超广角 `OV13B10`），兼容 Photo Booth / FaceTime / 浏览器视频会议 |
-| **双屏触控、触控板与传感器** | 内屏 ST FST2 (`0x3652`) + 外屏 ST FTM5 (`0x3640`) + ADSP SSC | 已完备 | 250 Hz 活跃轮询、四指双击触控↔触控板切换、虚拟触控板防抖、`NativeHidInput (0x9969)` 四指张开显示桌面修复、ADSP 铰链角度/霍尔/四向自动旋屏/屏下自动亮度 |
-| **指纹、锁屏与交互套件** | `fpc1020` + QSEE `fpcbab.mbn` + `BabylonTouchControl` / `BabylonUnlock` | 已完备 | 侧边指纹全链路集成至锁屏与终端 `sudo`；原生 AppKit 控制中心（悬浮球/虚拟键盘/硬件监控/刷频/OTG/双系统切换）；`BabylonUnlock` 锁屏插件支持九宫格/PIN/指纹，已引入 `BabylonWindowHolder` 250 ms 强制清理彻底杜绝解锁残留黑窗 |
-| **Wi-Fi 7、AirDrop 与蓝牙** | Qualcomm WCN7850 | 已完备 | Wi-Fi 7 / 802.11ax、原生 AirDrop / Handoff（`awdl0`，控制中心三态零 sudo 开关）、原生蓝牙（A2DP/HFP） |
-| **音频与麦克风降噪** | 双 `CS35L41` + `WCD938x` SWRM v2.0 + `AMIC1` | 已完备 | 立体声外放、底部主麦录音、CoreAudio `ShengAudio.driver` 内嵌无锁/零分配 48 kHz Xiph RNNoise 实时降噪（`'mcdn'` 属性） |
-| **USB-C OTG 外设** | DWC3 xHCI + PM8550B eUSB2 Repeater + `ArmDTPlatform` | 已完备 | 补齐 `ArmDTPlatform::PMRegisterDevice` 闭合 `IOPower` 电源树 + 10 处 `AppleUSBXHCI` Interrupter 0 补丁 + `QcomDwc3` 角色全复位与 SM8550 19.2 MHz `GFLADJ_REFCLK_LPM_SEL`；**实机验证外接 USB 键盘即插即打字**；冷启默认关闭（优先保障电脑 `en1` 连接），可通过 `kern.unixnu_babylon_otg=0\|1\|2` 或控制中心随时开关，支持 10 分钟空载自动关断与 PD 互锁 |
-| **电池与 67W 快充** | 双电芯电量计 + PMIC-GLINK + 小米 Mi-PPS | 已完备 | 双电芯合并容量识别（设计 `4700 mAh`、循环/健康度/电压/电流精准上报）；**原厂及支持小米 67W 协议的第三方多协议充电头均已跑通 9 步双向 HMAC 认证**（实测 `adapter=1, fast=1, icl=6A, fcc=9.87A, AdapterDetails=67W`）；支持 `XM_PROP_SMART_CHG` 80% 硬件旁路限充与 80°C 高温自动旁路保护；1.5h+ 深睡唤醒稳定 |
-| **存储与脱线双系统** | 512 GB UFS 4.0（`ShengUfs`）+ PMIC SDAM | 已完备 | UFS 4.0 Gear 5 2-lane（**`882.5 MB/s` 写 / `1345.7 MB/s` 读**，16K 对齐）+ SM8550 Rate-A HS-G4/G3 Fail-Safe PMC（防偶发回退 PWM-G1）；315 GiB macOS APFS Data + 128 GiB HyperOS 独立双分区；270° 纯黑 Apple Startup Manager、一键重启 HyperOS/Fastboot（`kern.unixnu_babylon_reboot`）、PMIC SDAM Boot Guard 与 `DarwinBoot` 每机唯一身份（`IDENTITY.BIN`） |
-| **暂未适配 / 已知限制** | 基带、无线充、DP AltMode 等 | 未支持 / 说明 | 蜂窝网络（4G/5G 通话与短信）、无线充电管理、USB-C DP AltMode 外接显示器输出暂未适配；macOS 27.3 Beta 自带无 ANE 后台组件（`spotlightknowledged.updater`、`CacheDeleteExtension`）偶发无害断言，不影响日常使用 |
-
----
-
-## 适配机型与前置条件
-
-### 1. 硬件核对（务必一致）
-
-| 项目 | 要求 | 说明 |
+| Feature | Status | Details |
 | --- | --- | --- |
-| **机型** | Xiaomi MIX Fold 3（`babylon`） | 仅在本机完成全栈实机验证，**严禁**在其他机型上直接刷写 |
-| **SoC / 规格** | Qualcomm SM8550（骁龙 8 Gen 2），**16 GB RAM + 512 GB UFS 4.0** | 当前 `board.toml` 分区参数按 512 GB 机型规划（`315 GiB` macOS Data + `128 GiB` HyperOS） |
-| **Bootloader** | 已解锁 Bootloader（`unlocked: yes`） | 需先完成小米官方 BL 解锁并可进入 Fastboot |
-| **宿主机环境** | Apple Silicon / Intel Mac + Xcode（含 `MacOSX.sdk`）+ Python 3 + `fastboot`（`android-platform-tools`） | 内核构建需 `env -u SDKROOT`，用户态/Payload/门禁需指定 `MacOSX.sdk` |
+| CPU & memory | ✅ Working | SM8550 8-core (1×X3 + 4×A715/A710 + 3×A510), SMP, DVFS, TSENS thermal, 16K CPU / 4K GPU hybrid pages, 16 GB LPDDR5X; about 15.1 GiB usable to macOS, configurable compression limit |
+| GPU | ✅ Working | Adreno 740 (`NativeMetal`), DCVS, LLCC, hardware GPU power/IFPC control |
+| Internal display | ✅ Working | Dual OLED: inner 2160×1916 (DSI0) + outer 1080×2520 (DSI1), DPU 9.0 zero-copy scanout, native 60/120 Hz switching, clamshell fold switching, DSI 5-lane ULPS, backlight and panel power sequencing |
+| External display | ✅ Working | USB-C DP Alt-Mode through the SM8550 DPU 9.0 / QMP v6 combo PHY path (`dp=3` on the macOS override) |
+| Color & ambient light | ✅ Working | DPU 9.0 DSPP PCC Color Processing with 65-point Gamma-2.2 OLED compensation; on-ADSP ALS feeding `CoreBrightness` for True Tone / Night Shift |
+| Video | ✅ Working | `QcomIris` hardware decode (H.264 / HEVC / VP9 / AV1) and encode (AVC / HEVC) through VideoToolbox |
+| Storage | ✅ Working | 512 GB UFS 4.0 (`ShengUfs`, Gear 5 2-lane, HS-G4/G3 fail-safe), read-only EFS via RMTFS, APFS Data and HyperOS dual partition |
+| Touch & input | ✅ Working | ST FingerTip FST2 inner panel (`0x3652`) + FTS5 outer panel (`0x3640`), four-finger touchpad toggle, lid/rotation via ADSP, `NativeHidInput` HID reports |
+| Keyboard & cover | ✅ Working | Trackpad, backlight, Hall lid, keyboard cover MiAuth (`keyboard=1` on 24A446) |
+| USB-C & OTG | ✅ Working | DWC3 device + xHCI host/OTG (`usb=1`), PM8550B eUSB2 repeater, `ArmDTPlatform` power tree, OTG sysctl/control-center switch |
+| Wi-Fi & network | ✅ Working | WCN7850 Wi-Fi 7 (2.4/5 GHz), `awdl0` AirDrop / Handoff, USB Ethernet |
+| AirDrop | ✅ Working | Native AWDL (`awdl0`), control-center toggle |
+| Bluetooth | ✅ Working | WCN7850 HCI, BlueTool + native daemon, audio and HID; `bluetooth=1` |
+| Audio & microphone | ✅ Working | Dual `CS35L41` speakers + `WCD938x` SoundWire, bottom microphone with 48 kHz Xiph RNNoise on CoreAudio (`ShengAudio.driver`) |
+| Battery & charging | ✅ Working | Dual-cell gauge (4700 mAh design), Mi-PPS 67 W authentication, 80 % bypass and thermal protection, diagnostics via `kern.unixnu_charger_diag` |
+| Sleep & wake | ✅ Working | Display standby, fold-closed battery deep sleep and power-button wake on the outer display, PSCI idle |
+| Ambient light & sensors | ✅ Working | ADSP SSC sensors, hinge angle, hall, auto-rotation, ALS color temperature and True Tone |
+| Touch ID / unlock | ✅ Working | Side `fpc1020` + QSEE TA path, `BabylonTouchControl` / `BabylonUnlock` lock-screen integration |
+| Buttons & LED | ✅ Working | Power/volume keys, status LED |
+| Camera | ✅ Working | Quad-camera bring-up, 4-slice parallel ISP, pure-kernel Virtual UVC 1.1 (`stage=11`) exposing rear main `IMX800`, rear ultrawide `OV13B10` and fold-following front `OV20B` to Apple `UVCAssistant` |
+| Cellular (SDX70 / Mav25) | 🧪 Merged, untested | Ported from UniXNU-fuxi: `drivers/QcomSdx70Baseband`, `package/ModemProbe.cpp`, `babylon-cellular` runtime daemon, Mav25 bbfw staging, `/baseband` ADT, `modem=1`, vmm-hide patch. Not yet built or booted on babylon; see [Cellular stack](#cellular-stack) |
+| Apple services | ✅ Working | Apple ID / iCloud, Mac App Store, AirPlay, Apple Music (optional native FairPlay extraction), AppleAuthStore compatibility |
+| Dual boot | ✅ Working | Stock HyperOS preserved in `userdata`; `fastboot boot` pure-RAM testing; Apple Startup Manager and HyperOS selector; stock `boot_a` backup restores everything |
 
-### 2. 动手前必须备份（零后悔防线）
+## What this repository adds
 
-1. 在 Fastboot 或 Android Root 环境下提取并妥善保存**原厂 `boot_a` 镜像**（例如 `stock-boot_a-hyperos.img`），任何时候只需 `fastboot flash boot_a stock-boot_a-hyperos.img` 即可 100% 还原原厂 HyperOS。
-2. 首次给 `userdata` 调整双系统分区前，**务必备份手机内全部重要个人数据**。
-3. 切勿随意删除或覆写已生成的每机唯一 `unique-chip-id`（用于保持 Apple ID / iCloud / Keychain 稳定）与 `/Library/Preferences/com.apple.windowserver.displays.plist`（保存外屏 `IOMFBUUID` 触控坐标映射）。
+This repository is the community babylon base from [J3n5en/UniXNU-babylon](https://github.com/J3n5en/UniXNU-babylon) with the SDX70/Mav25 cellular stack from [UniXNU/UniXNU-fuxi](https://github.com/UniXNU/UniXNU-fuxi) merged on top.
 
----
+- **Base (J3n5en/UniXNU-babylon):** iPadOS 27.0.1 (24A446) profile and macOS 27.3 (26C5035r) override, all babylon hardware bring-up, ABI fixtures, site apps, drivers and the original babylon documentation.
+- **Cellular (UniXNU/UniXNU-fuxi):** `QcomSdx70Baseband` submodule, `package/ModemProbe.cpp` board adapter, `scripts/build-babylon-runtime.py` `QcomCellularAgent` build and launchd integration, ADT baseband properties, and `patches/xnu-12377/babylon-vmm-present-proc-filter.patch`.
+- **Submodule fixes:** `drivers/ShengUfs` is moved from the unreachable `0f59d3b8` pin to fuxi's `d9cdb02c`, which exports the `native_ufs_part_find/read` hooks used by ModemProbe and still applies `scripts/apply-shengufs-root-base.py`.
+- **Launch policy:** `package/BootWatchdogPolicy.c` keeps `com.apple.CommCenter`, `com.apple.locationd` and `com.apple.identityservicesd` active under `lite=1`.
 
-## 完整安装与部署指南
+### Cellular stack
 
-### 阶段 0：准备源码与宿主机目录
+The cellular path is entirely read-only with respect to the device's modem partitions during bring-up:
 
-假定工作区根目录下包含以下同级仓库：
+- `package/ModemProbe.cpp` runs from `native_legacy_display_late_probe()` after `sheng_audio_probe()` when boot argument `modem=1` is present (iPadOS only; macOS builds omit the baseband objects).
+- UFS GPT partitions `modemst1`, `modemst2`, `fsc` and `fsg` are preloaded read-only into the RMTFS window at `0x9c900000` (2.5 MiB); `modem_a`/`modem_b` FAT volumes are served from a bounded RAM TFTP overlay. No write is issued to flash.
+- ADT nodes: `/chosen/coachz-baseband=1`, `/chosen/xigua-uim-reprovision=1`, `/product/baseband-chipset=mav25`, and `/baseband` (`compatible=baseband,n41`, `model=mav25`, `chip-id=0x001F30E1`, `num-sim-slots=2`, `transport=pcie`).
+- `scripts/build-babylon-runtime.py` compiles `drivers/QcomSdx70Baseband/userspace/QcomCellularAgent.mm` into the addon (`bin/babylon-cellular` → `/usr/libexec/babylon-cellular`, label `org.unixnu.babylon.cellular`), merges its LaunchDaemon into the launchd cache, and stages `bbfw/apticket.der` from the unsigned IM4M fallback. At boot, `babylon-cellular` extracts `/usr/standalone/update/Mav25.Release.bbfw` from the mounted OS image into `/private/var/ngpu/preboot`, restarts `CommCenter` / `abm-helper` when needed, and publishes `pdp_ip0` SCDynamicStore session keys.
+- `patches/xnu-12377/babylon-vmm-present-proc-filter.patch` makes `CommCenter`, `abm-helper`, `cellularcertd`, `WirelessRadioManagerd` and related daemons read `kern.hv_vmm_present` as 0 while AMFI still sees `/defaults/vmm-present`.
 
-```text
-<workspace>/
-├── UniXNU/              # 核心构建框架与驱动子模块（含 ArmDTPlatform、GopFramebuffer、NativeMetal 等）
-├── UniXNU-babylon/      # 本仓库（MIX Fold 3 板级配置、驱动、套件、测试与打包脚本）
-├── uefi-sheng/          # Project SILICIUM / Mu-Silicium SM8550 UEFI 固件（建议启用 SHENG_QUIET_BOOT=1）
-└── scratch/             # 本地构建缓存、原厂 boot_a 备份与打包产物（不入库）
+**Current limits:** the cellular stack has not been built or booted on babylon yet; whether the iPadOS 27.0.1 (iPad17,3) OS image contains `/usr/standalone/update/Mav25.Release.bbfw` is unverified; voice calls have no audio routing yet because `fuxi_audio_voice_callbacks` currently resolves to a weak default returning `nullptr` (the `QcomCs35l41Audio` VCPM voice callbacks remain to be adapted). EFS writes remain in memory until reboot.
+
+## Hardware and prerequisites
+
+| Item | Requirement | Notes |
+| --- | --- | --- |
+| Device | Xiaomi MIX Fold 3 (`babylon`) | Do not flash images built for other devices; RAM SKU 16 GB, storage 512 GB |
+| Bootloader | Unlocked | Fastboot access required; keep a backup of the stock `boot_a` |
+| Host (local build) | Apple Silicon or Intel Mac with Xcode 26.x, Homebrew LLVM/lld, `dtc`, `mtools`, `ipsw`, `zstd`, Python 3 | CI uses `macos-26`; packaging calls `scripts/package.sh` |
+| Stock firmware | HyperOS `OS3.0.304.0.WMVCNXM` (Android 16) archive | URL, SHA-256 and MD5 are pinned in [board.toml](board.toml); `scripts/extract-files.py` extracts proprietary inputs listed in `proprietary-files.txt` |
+| Apple OS input | iPadOS 27.0.1 `24A446` restore (iPad17,3) for the default profile; macOS 27.3 `26C5035r` restore for the macOS override | URLs are pinned in the matching `UniXNU` OS profile; IPSW files are never committed |
+
+### Partition planning (512 GB `userdata`)
+
+`userdata` spans 4 KiB LBAs `3094592..124322810` (462.45 GiB). Two layouts are configured in [board.toml](board.toml):
+
+- **iPadOS 27 default profile:** `native-ufs-root-base=92224000` with a 96 GiB Data seed (`payload.runtime.data_gib=96`), keeping a larger stock HyperOS allocation.
+- **macOS 27.3 override:** `native-ufs-root-base=36665600` with a 315 GiB Data seed, shrinking HyperOS to 128 GiB and using the 334.39 GiB tail (16.4 GiB macOS root + 315 GiB Data + 1 GiB log).
+
+Choose one layout, back up all personal data and the stock `boot_a` first, and never `fastboot flash userdata` on a dual-boot device. Root images are written at the configured `root_lba` byte offset; see [PORTING_NOTES.md](PORTING_NOTES.md) and the [dual-system guide](https://unixnu.com/porting/dual-system-partition).
+
+## Setup, CI Build, and Flashing
+
+### 1. Fork and select the workflow
+
+Fork this repository and run CI from `main` (or a release tag you create). Companion revisions are pinned in [configs/companion-pins.toml](configs/companion-pins.toml) (`UniXNU`, `NativeMetal`, `uefi-sheng`), so leave `unixnu_ref` and `nativemetal_ref` empty unless intentionally testing another revision.
+
+### 2. Account, seed, and Data size
+
+- **Username / password:** the default admin is `unixnu` (auto-login, setup skipped). Set the GitHub secret `UNIXNU_LAB_PASSWORD` (falls back to `password`); change it after first login. Local seeds accept `--user NAME:PASSWORD` in `make-macos-data-seed.py`.
+- **Platform seed (optional):** workflow input `unique_chip_id` or secret `UNIXNU_UNIQUE_CHIP_ID` (8 hexadecimal digits, default `00000001`). First-time Data initialization (`aks-data-identity=2`) creates a per-device AKS identity; normal boots use `aks-data-identity=1` so existing keychains and Apple ID logins survive upgrades. A custom seed also derives unique Wi-Fi/Bluetooth MAC addresses.
+- **Data size:** board defaults are 96 GiB for iPadOS 27 and 315 GiB for the macOS override. Override with input `data_size_gib` when repartitioning (used only when `init_data=true`). The CI caches and uploads the generated `runtime/data.dbr` as the `installation-seed-*` artifact; keep a copy if you want to preserve the same installation across rebuilds.
+
+### 3. Optional proprietary files
+
+- **Vendor firmware:** `scripts/package.sh` extracts the files listed in [proprietary-files.txt](proprietary-files.txt) from the pinned HyperOS archive in [board.toml](board.toml) (or `--vendor-source PATH`). Set `--skip-extract` / `UNIXNU_ALLOW_MISSING_FIRMWARE=1` only for a clean OSS build without firmware.
+- **Apple Music FairPlay (optional):** playback works through `MusicBridge` out of the box. For native FairPlay, extract `libCoreFP.so`, `libFPDIFor3P.so`, `libCoreADI.so`, `libCoreLSKD.so` and `libstoreapi.so` from an `arm64-v8a` Apple Music APK into `/private/var/db/unixnu-corefp/lib/` on the tablet and reload `org.unixnu.corefp-helper`.
+
+### 4. Apple IPSW and root image (first install only)
+
+1. Download Apple's iPadOS 27.0.1 `24A446` restore for `iPad17,3` (URL in the `ipados-27.0.1-24A446` profile of `UniXNU`), or the macOS 27.3 `26C5035r` restore for the macOS override.
+2. Prepare the partition layout described above, preserving the HyperOS region for dual boot.
+3. Build the root disk image with `UniXNU` checked out at the revision pinned in `configs/companion-pins.toml`:
+
+```sh
+# Default iPadOS 27.0.1 (24A446) profile
+./unixnu build userdata -D ../UniXNU-babylon --os 27 \
+  --ipsw /path/to/iPad17,1,iPad17,2,iPad17,3,iPad17,4_27.0.1_24A446_Restore.ipsw --dry-run
+./unixnu build userdata -D ../UniXNU-babylon --os 27 \
+  --ipsw /path/to/iPad17,1,iPad17,2,iPad17,3,iPad17,4_27.0.1_24A446_Restore.ipsw
+
+# macOS 27.3 override (only when using the macOS layout)
+./unixnu build userdata -D ../UniXNU-babylon --os macos-27 \
+  --ipsw /path/to/UniversalMac_27.3_26C5035r_Restore.ipsw --dry-run
+./unixnu build userdata -D ../UniXNU-babylon --os macos-27 \
+  --ipsw /path/to/UniversalMac_27.3_26C5035r_Restore.ipsw
 ```
 
-同时确保已按 `UniXNU` 上游文档准备好 macOS 27.3（`macos-27.3-26C5035r`）的 `IPSW` / root 镜像缓存。
+Write the resulting root image to the configured `root_lba` of `userdata` using the procedure in [PORTING_NOTES.md](PORTING_NOTES.md) / the UniXNU dual-system guide. Skip this step on upgrades to keep existing APFS Data and HyperOS intact.
 
----
+### 5. Run CI
 
-### 阶段 1：构建内核
+In your fork: **Actions → `package` → Run workflow**:
 
-> **注意**：编译内核时必须 `env -u SDKROOT`，其余步骤必须设置 `SDKROOT` 为 Xcode 的 macOS SDK。
+| Input | Value |
+| --- | --- |
+| `os` | `27` for iPadOS 27.0.1 (`24A446`) default; `macos` for macOS 27.3 (`26C5035r`); `26` / `17` for the legacy iPadOS profiles |
+| `page_size` | `16k` (16 KiB CPU + 4 KiB GPU hybrid; the only supported option for 27/macOS) |
+| `ram` | `16gb` for babylon's 16 GB SKU, or `all` to build `boot-8gb.img`, `boot-12gb.img` and `boot-16gb.img` |
+| `init_data` | `true` for a first installation seed; `false` to reuse a cached/uploaded `data.dbr` |
+| `data_size_gib` | Empty to use the board default; otherwise the Data volume size in GiB |
+| `unixnu_ref`, `nativemetal_ref` | Leave empty (pinned by `configs/companion-pins.toml`) |
 
-```bash
-export MACOS_SDK=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+Equivalent CLI dispatch:
 
-cd ../UniXNU
-env -u SDKROOT ./unixnu kernel --device ../UniXNU-babylon --os macos-27.3-26C5035r
+```sh
+gh workflow run package.yml -f os=27 -f page_size=16k -f ram=16gb -f init_data=true
 ```
 
-**XHCI Interrupter-0 补丁（可选）**：`scripts/patch_xhci_interrupter0.py` 只打进过 RC8 和 RC9，RC10 之后的镜像都没有这个补丁，USB-C OTG 在这些镜像上也没有重新验证。需要时在构建 Payload 之前执行：
+Download the `images-<os>-16k-*` artifact (`boot-16gb.img`, `payload.img`, `kernel.macho`, `package.manifest.json`) and optionally keep `installation-seed-*`.
 
-```bash
-KERNEL_MACHO=out/babylon/macos-27.3-26C5035r/sheng_macos/kernel/kernel.macho
-python3 ../UniXNU-babylon/scripts/patch_xhci_interrupter0.py "$KERNEL_MACHO"
-python3 ../UniXNU-babylon/scripts/patch_xhci_interrupter0.py --verify "$KERNEL_MACHO"
-```
+### 6. Boot and flash
 
----
+```sh
+# Pure-RAM test first: nothing is written to the device
+fastboot boot boot-16gb.img
 
-### 阶段 2：构建 Payload、过门禁并生成双系统镜像
-
-```bash
-export CHIP_ID=<你的8位十六进制unique-chip-id，如 1a2b3c4d>
-
-cd ../UniXNU
-
-# 1. 构建 macOS Payload，产物是 payload/payload.img（kernel.macho、ADT、gpuaddon、trustcache 等）
-SDKROOT="$MACOS_SDK" ./unixnu payload \
-  --device ../UniXNU-babylon \
-  --os macos-27.3-26C5035r \
-  --unique-chip-id "$CHIP_ID" \
-  --uefi ../uefi-sheng
-
-# 2. 构建单系统 boot.img，门禁的 Gate D 要检查它
-SDKROOT="$MACOS_SDK" ./unixnu bootimg \
-  --device ../UniXNU-babylon \
-  --os macos-27.3-26C5035r \
-  --uefi ../uefi-sheng
-
-# 3. 门禁：Gate A（内核目标文件）、Gate C（tests/ 下的 ASan+UBSan 单测）、Gate D（boot.img）
-SDKROOT="$MACOS_SDK" python3 ../UniXNU-babylon/scripts/preflight_audit.py --no-cache
-
-# 4. 以上一个可用的双系统镜像为底，只替换 macOS Payload
-python3 ../UniXNU-babylon/scripts/update_dualboot_image.py \
-  --base ../scratch/boot-dualboot-babylon-315g-rc<上一版>.img \
-  --payload out/babylon/macos-27.3-26C5035r/sheng_macos/payload/payload.img \
-  -o ../scratch/boot-dualboot-babylon-315g-rc<新版>.img
-```
-
-- **为什么要以旧镜像为底**：`unixnu payload` 生成的是默认菜单，没有 HyperOS 和 Fastboot 启动项，也没有图标和 `-noprogress babylon-camera=3 babylon-truetone=1` 这几个启动参数。直接用它打包会丢掉切回 HyperOS 的入口和相机。`update_dualboot_image.py` 会原样保留旧镜像的菜单、启动参数、原厂 HyperOS 内核、`babylon-selector` 和 UEFI，并校验原厂内核一致。
-- **启动参数长度**：XNU 最多接受 1023 字节，当前镜像已经用了 1011 字节。加参数用 `--kernel-arg NAME=VALUE`，超长时脚本会报错。能写进 `board.toml` 的 `text_fixups` 或内核默认值的，就不要占用启动参数。
-- **Gate A 的已知报错**：RC11 起内核 `__TEXT` 超过 `0x1db000`，会报 `__NATIVE_RODATA` 和 `__TEXT` 两条；`KeyStoreProbe`、`ShengExternalDisplay` 和 `BabylonModem` 还有四条。RC20 到 RC27 带着这些报错能正常启动。出现其他报错时先解决再打包。
-- **更换 UEFI 或第一次制作镜像**：用 `pack_dualboot_babylon.py`，它需要原厂 `boot_a`、3 MiB 的 `SILICIUM_UEFI.fd` 和 `UNXNFAT1` 格式的 ramdisk。仓库里没有生成双系统菜单的脚本，第一次制作时要自己写好 `EFI/UniXNU/unixnu.toml`：`theme = "canopy"`、`rotation = 270`，再加 `action = "boot-hyperos"` 和 `action = "boot-fastboot"` 两个启动项。图标由 `generate_boot_icons.py` 生成，放在 `EFI/UniXNU/Icons/`。
-
----
-
-### 阶段 3：首次分区初始化（0→1）与零写盘内存验证
-
-#### A. 首次全新安装（仅第一次需要）
-512 GB 机型 `userdata` 总可用约 `462.45 GiB`，本仓库默认双系统规划为：
-- **前部 `128 GiB`**：保留给原厂 HyperOS（`f2fs`）；
-- **尾部约 `334 GiB`**（`native-ufs-root-base=36665600`）：macOS Root 镜像 + **`315 GiB` 持久化 APFS Data 卷** + 1 GiB 日志区。
-
-首次安装需按 `UniXNU` 标准流程将 macOS root 镜像刷入 `native-ufs-root-base` 对应 LBA，并生成初始 APFS Data 卷（详见 [PORTING_NOTES.md](PORTING_NOTES.md) 与 `UniXNU` 主仓库分区说明）。如仅升级内核/镜像，**直接跳过此步，完整保留现有全部 macOS 与 HyperOS 数据**。
-
-#### B. 零写盘纯内存验证（每次升级强烈建议先执行）
-1. 手机关机后按住 **音量下键 + 电源键** 进入 Fastboot，用 USB-C 线连接电脑。
-2. 先执行纯内存引导（**不写 `boot_a`**）：
-   ```bash
-   fastboot devices
-   fastboot boot ../scratch/boot-dualboot-babylon-315g-rc<新版>.img
-   ```
-3. 屏幕出现 270° 纯黑 Apple Startup Manager 后选择 **MacOS** 进入桌面，验证显示、60/120Hz、Wi-Fi、相机、触控、指纹、OTG 与快充一切正常。
-
----
-
-### 阶段 4：安装配套 macOS 套件与免密规则（可选但强烈推荐）
-
-进入 macOS 并开启「系统设置 → 通用 → 共享 → 远程登录（SSH）」后，在宿主机编译并签名以下用户态套件（使用你本机的 Apple 签名证书），通过 `scp -O` 部署到手机：
-
-1. **控制中心 `BabylonTouchControl.app`**（源码：`tools/BabylonTouchControl/`）：
-   - 安装到 `/Applications/BabylonTouchControl.app` 并配置 `LaunchAgent`（`org.unixnu.babylon-touch-ui`）。
-   - 提供悬浮球、液态玻璃虚拟键盘、触控/触控板切换、原生 60/120Hz 刷新率切换、USB-C OTG 开关、前置摄像头自动跟随开合设置、一键重启 HyperOS/Fastboot 与硬件状态监控。
-   - 热更新时务必先 `sudo ditto` 替换应用包，再执行 `launchctl kickstart -k gui/501/org.unixnu.babylon-touch-ui`。
-2. **自定义锁屏插件 `BabylonUnlockPlugin.bundle`**（源码：`tools/BabylonUnlock/`）：
-   - 安装到 `/Library/Security/SecurityAgentPlugins/BabylonUnlockPlugin.bundle`（`chown -R root:wheel`、`chmod -R 755`）。
-   - 提供侧边指纹 + 九宫格手势 + 大按钮 PIN 锁屏界面，解锁 `250 ms` 后强制清理黑窗并实时适配内外屏尺寸变化。
-3. **限定作用域免密 `sudoers`**（使控制中心切换 OTG / 切屏 / 一键重启 HyperOS 零弹窗即时生效）：
-   - 在手机上使用 `sudo visudo -f /etc/sudoers.d/babylon-ctl` 仅放行指定只写 `sysctl` 参数：
-     ```sudoers
-     %admin ALL=(root) NOPASSWD: /usr/sbin/sysctl -w kern.unixnu_babylon_otg=0, /usr/sbin/sysctl -w kern.unixnu_babylon_otg=1, /usr/sbin/sysctl -w kern.unixnu_babylon_otg=2, /usr/sbin/sysctl -w kern.unixnu_babylon_reboot=hyperos, /usr/sbin/sysctl -w kern.unixnu_babylon_reboot=macos, /usr/sbin/sysctl -w kern.unixnu_babylon_reboot=fastboot, /usr/sbin/sysctl -w kern.unixnu_babylon_display=0, /usr/sbin/sysctl -w kern.unixnu_babylon_display=1, /usr/sbin/sysctl -w kern.unixnu_babylon_display=2, /usr/sbin/sysctl -w kern.unixnu_babylon_display=3
-     ```
-4. **外屏触控坐标 UUID 首次对齐**（仅全新装机做一次）：
-   - 如首次切换外屏后点击无响应，按 [PORTING_NOTES.md §二.7](PORTING_NOTES.md) 将 `/Library/Preferences/com.apple.windowserver.displays.plist` 中外屏 `DisplayUUIDMappings_v3` 对齐外屏 `IOMFBUUID`（先 `killall -9 cfprefsd` 再重启），之后跨重启永久生效。
-
----
-
-### 阶段 5：正式刷入 `boot_a`（脱线无损双系统）与回退急救
-
-确认阶段 3 纯内存实测全部正常后，再次进入 Fastboot 刷入 `boot_a`：
-
-```bash
-fastboot flash boot_a ../scratch/boot-dualboot-babylon-315g-rc<新版>.img
+# Only after the RAM boot passes: install permanently on the active slot
+fastboot flash boot_a boot-16gb.img
 fastboot reboot
 ```
 
-- **脱线冷启**：拔掉数据线即可独立开机，默认进入 270° Apple Startup Manager 选单，按音量键/电源键（或倒计时默认）进入 **MacOS** 或原厂 **HyperOS**。
-- **任意时刻一键回退原厂 HyperOS**：进入 Fastboot 执行 `fastboot flash boot_a ../scratch/stock-boot_a-hyperos.img && fastboot reboot` 即可完全恢复原厂单系统，零数据损失。
+- The default workflow `os` value is `macos`; explicitly choose `os=27` to build the iPadOS 27.0.1 default profile and cellular stack.
+- Keep a stock `boot_a` backup: `fastboot flash boot_a stock-boot_a-hyperos.img` restores the factory HyperOS boot path at any time.
+- Do not `fastboot flash userdata` on a dual-boot device; only the Data seed (`data.dbr`) is distributed by CI, not a full root image.
+- For local builds, `scripts/package.sh --os 27 --page-size 16k --ram 16gb --gpu-backend native --unixnu ../UniXNU --uefi ../uefi-sheng` wraps the same flow; `scripts/preflight_audit.py --no-cache` runs Gate A/C/D checks on a completed build tree.
+- Host-only checks in `scripts/check-*-host.py` require macOS with Xcode/Homebrew LLVM; they are not a substitute for on-device verification.
 
----
+## Repository layout
 
-## 日常使用与常用 `sysctl` 速查
-
-| 场景 | 命令 / 入口 | 说明 |
-| --- | --- | --- |
-| **切回 HyperOS / Fastboot** | `sudo sysctl -w kern.unixnu_babylon_reboot=hyperos`（或 `fastboot` / `macos`） | 写 PMIC SDAM 并有序重启，保留默认启动项 |
-| **USB-C OTG 外设开关** | `sudo sysctl -w kern.unixnu_babylon_otg=0\|1\|2`（或控制中心） | `0` 关闭（电脑连接/充电）、`1` USB 2.0 稳定模式、`2` 实验 USB 3.x |
-| **60 / 120 Hz 刷新率** | 系统设置 → 显示器 → 刷新率，或控制中心（同步 `kern.unixnu_vsync_hz`） | 原生会话级切频，零闪烁、不污染 `displays.plist` |
-| **手动切内外屏** | `sudo sysctl -w kern.unixnu_babylon_display=0\|1\|2\|3` | `0` 内屏、`1` 外屏、`2` 双屏扩展、`3` 自动 |
-| **查看电池与 67W 快充** | `sysctl kern.unixnu_charger_diag` | 查看双电芯容量/循环、Mi-PPS 认证（`adapter=1, fast=1`）与电荷泵电流 |
-| **查看 UFS 4.0 链路** | `sysctl kern.unixnu_ufs_hw_diag` | 核验 `gear=5/5 lanes=2/2 series=1 pwrmode=0x11` |
-| **查看摄像头与 UVC** | `sysctl kern.unixnu_babylon_camera kern.unixnu_babylon_uvc` | 核验四摄探测、`stage=11` 与 4-Slice ISP 帧耗时 |
-| **查看原彩 / 夜览矩阵** | `sysctl kern.unixnu_dpu_pcc kern.unixnu_babylon_als_color` | 核验 DPU 9.0 PCC 矩阵与实时环境色温 CCT |
-| **紧急逃生启动参数** | `babylon-uvc=0`、`ufs-hs=0`、`babylon-truetone=0`、`babylon-camera=0` | 出现兼容性异常时可在 `unixnu.toml` 中单模块关闭排查 |
-
----
-
-## 仓库目录结构
-
-| 路径 | 内容 |
+| Path | Contents |
 | --- | --- |
-| `board.toml` | 板级参数、OS 覆写、保留内存区、`dyld_shared_cache` 文本修补与 Payload 配置 |
-| `PORTING_NOTES.md` | 逐波次移植记录（RC5 → RC8）、硬件寄存器契约与踩坑速查 |
-| `configs/` | `sheng_macos[_4k]_defconfig` 等内核配置 |
-| `dts/babylon.dts` | SM8550 内存布局、CPU、双屏及外设设备树 |
-| `patches/` | `xnu-12377` 板级内核补丁序列 |
-| `package/` | SM8550 DPU 9.0 + PCC 后端、Spectra 680 四摄与 4-Slice ISP（`BabylonCam*`）、纯内核 Virtual UVC 1.1（`BabylonVirtualUvc.cpp`）、ADSP 传感器与真原彩（`BabylonSensors*`、`BabylonAlsService.cpp`）、双屏触控、音频、指纹、双电芯电池与 67W Mi-PPS 认证（`ShengChargeAuth.c`、`ShengBattmgr.c`） |
-| `drivers/` | 板级驱动子模块（`QcomDwc3` OTG/UCSI、`ShengUfs` Rate-A HS PMC、`QcomIris`、`Ath12kWifi`、`ShengHidInput` 等） |
-| `hal/` | CoreAudio `ShengAudioPlugIn` 与内嵌 Xiph RNNoise 降噪 |
-| `tools/` | `BabylonTouchControl`、`BabylonUnlock`、`BabylonCamera`、`BabylonInputMethod`、`babylon-selector`、`babylon-screen` |
-| `tests/` | 16 组宿主机 ASan+UBSan 回归单测（Gate C 全量覆盖） |
-| `scripts/` | `update_dualboot_image.py`（以旧镜像为底只换 Payload）、`pack_dualboot_babylon.py`、`preflight_audit.py`、`patch_xhci_interrupter0.py`、`build-babylon-uvc.py` 等 |
+| [board.toml](board.toml) | Board configuration: SM8550 SoC, iPadOS 27.0.1 default profile, macOS 27.3 override, ADT, boot arguments, partition geometry, runtime tools |
+| [porting.toml](porting.toml) | Structured porting record; every subsystem has inputs, findings, completion criteria, limits and evidence |
+| [PORTING_NOTES.md](PORTING_NOTES.md) | Chinese bring-up log, hardware register contracts and field troubleshooting notes |
+| [configs/](configs/) | Kernel defconfigs (`sheng_ipados27_defconfig`, `sheng_macos_defconfig`, 4K variants) and `companion-pins.toml` |
+| [dts/babylon.dts](dts/babylon.dts) | Board DTS: memory layout, reservation approach, touch/display/power nodes |
+| [patches/](patches/) | XNU patch series for `xnu-12377` (`patches/xnu-12377/series`) including the babylon vmm-hide patch |
+| [package/](package/) | Board kernel code: probes, DPU 9.0 backend, camera/ISP, Virtual UVC, sensors, `ModemProbe.cpp`, watchdog policy |
+| [drivers/](drivers/) | Submodules: `ShengUfs`, `ShengHidInput`, `NativeTouchID`, `QcomSdx70Baseband`, `QcomDwc3`, `QcomIris`, `QcomCamera`, `QcaBluetooth`, `Ath12kWifi`, `ShengNovatekTouch`, `ShengPreflight` |
+| [hal/](hal/) | CoreAudio `ShengAudio.driver` plugin and bundled Xiph RNNoise data |
+| [tools/](tools/) | `BabylonTouchControl`, `BabylonUnlock`, camera and dual-boot utilities |
+| [tests/](tests/) | Host ASan+UBSan regression tests (Gate C) |
+| [scripts/](scripts/) | Packaging (`package.sh`), runtime (`build-babylon-runtime.py`), kernel archive (`build-gop-legacy-display-27.py`), flash/dual-boot helpers and host checks |
+| [firmware/](firmware/) | Firmware metadata/inputs referenced by `proprietary-files.txt`; vendor binaries are ignored or extracted locally |
 
----
+## Acknowledgements and credits
 
-## 致谢
+This port exists because many people and projects shared their work in the open. Thank you to everyone below; if anything is missing or misattributed, please open an issue and it will be corrected.
 
-本项目在移植与完善过程中大量参考并受益于以下开源项目与社区工作，特此致谢：
+### Upstream UniXNU and original author
 
-- **[GuangYiDing/OPPO-Pad-Mini-macOS-Release](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release)**：深度参考了其大量优秀的系统工程与交互设计，包括触控控制中心 / Liquid Glass 虚拟键盘 / 自定义锁屏交互体系、原生多档 `TimingElements` 刷新率热切思路、内核 4-Slice 并行 ISP 加速、OLED DSI 5-lane ULPS 真低功耗休眠与锁屏宽限、USB-C OTG 安全策略、`DarwinBoot` 每机独立身份与 PMIC SDAM Boot Guard、以及脱线双系统与文档结构。
-- **[UniXNU](https://github.com/UniXNU/UniXNU)** / **[UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common)** / **[UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng)**：提供核心 XNU 预链接工具链、`NativeMetal`、`GopFramebuffer`、`QcomIris`、`QcomDwc3`、`ShengUfs`、`Ath12kWifi` 以及纯内核 Virtual UVC 1.1 等关键上游底座。
-- **[lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)** 与 **[mccding/Snapdragon8Elite-Hackintosh](https://github.com/mccding/Snapdragon8Elite-Hackintosh)**：提供骁龙平台 macOS 移植、沙盒兼容与外设调试思路参考。
-- **[ianchb/xiaomi-mipps-auth](https://github.com/ianchb/xiaomi-mipps-auth)** 与 **Project SILICIUM / Mu-Silicium**：提供小米 Mi-PPS 快充认证协议参考与 SM8550 UEFI 引导固件底座。
+- **[UniXNU/UniXNU](https://github.com/UniXNU/UniXNU)** — the UniXNU framework, component catalog, OS profiles, XNU prelink tooling, build system and common scripts. The README structure of this repository follows the upstream UniXNU device-repository style authored in UniXNU.
+- **[UniXNU/UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng)** — the original UniXNU-sheng device repository and its author's board baseline, README conventions, boot/watchdog policy, power handling and SM8550 bring-up patterns. This project would not exist without it.
+- **[UniXNU/UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common)** — shared SM8550 platform support: `Sm8550Platform` kits, DPU 9.0, I2C/SPMI/GENI, SMMU, QRTR, TFTP, monaco/memory primitives and patches.
+- **[UniXNU/uefi-sheng](https://github.com/UniXNU/uefi-sheng)** (and its Mu-Silicium / Project SILICIUM lineage) — SM8550 UEFI firmware and dynamic memory-map support used to boot the payload.
+- **[UniXNU/NativeMetal](https://github.com/UniXNU/NativeMetal)** — native Adreno 740 Metal backend used for GPU acceleration.
 
----
+### Base repository and babylon bring-up
 
-## 风险说明与免责声明
+- **[J3n5en/UniXNU-babylon](https://github.com/J3n5en/UniXNU-babylon)** — the complete community babylon base on which this repository is built. Its history is preserved here; it provides the iPadOS 27.0.1 and macOS 27.3 profiles, display/touch/GPU/audio/camera/power drivers, ABI fixtures, tools, tests, and documentation. All non-cellular work in this repository originates there.
+- **[niuzicheng666-source/UniXNU-sheng](https://github.com/niuzicheng666-source/UniXNU-sheng)** (our earlier babylon fork) — initial babylon bring-up and Wi-Fi scan fixes (`touch-fts-clean` branch), including files that J3n5en's base also retained: `dts/babylon.dts`, `scripts/fetch-babylon-abldtb.py`, and `scripts/apply-shengufs-root-base.py`.
+- **[UniXNU/UniXNU-fuxi](https://github.com/UniXNU/UniXNU-fuxi)** — the Xiaomi 13 (`fuxi`) port by the UniXNU community, source of the entire SDX70/Mav25 cellular stack ported here: `QcomSdx70Baseband` integration, `package/ModemProbe.cpp`, the `QcomCellularAgent` userspace daemon and launchd integration, Mav25 bbfw preboot staging, `/baseband` ADT identity, `modem=1`, the vmm-hide process filter patch, and the reachable `ShengUfs` pin `d9cdb02c`.
+- **[UniXNU/QcomSdx70Baseband](https://github.com/UniXNU/QcomSdx70Baseband)** — self-contained SDX70 MPSS / IPA v5.5 / IMS / CommCenter bridge and `QcomCellularAgent`; it in turn credits `ljhhkx529/QcomBaseband` for earlier QRTR/GLINK work.
 
-- 本项目属于高度实验性的裸金属底层系统移植工程，涉及 Bootloader 解锁、UFS 分区规划与 `boot_a` 刷写，存在数据丢失或需重新线刷救砖的风险。
-- **强烈建议先通过 `fastboot boot` 零写盘内存测试全部核心功能，并永远保留原厂 `stock-boot_a-hyperos.img` 备份后再刷写 `boot_a`。**
-- 本项目仅供个人学习与技术研究使用，使用过程中需自行遵守 Apple 软件许可与当地法律法规；任何硬件损坏或数据损失由操作者自行承担。
+### Touch and folding-device references
+
+- **[qiumochen/UniXNU-zizhan](https://github.com/qiumochen/UniXNU-zizhan)** — the Xiaomi MIX Fold 2 (`zizhan`, SM8475) UniXNU port, our reference for foldable ST FingerTip touch handling, reserved-memory/DTS generation approach and `pong_fts` input-stack behavior; its README/third-party-notice conventions also informed this documentation.
+- **[Chengdong-Yu/UniXNU-pong](https://github.com/Chengdong-Yu/UniXNU-pong)** — the upstream foldable baseline from which zizhan derives; reference for the Pong input/FTS stack lineage.
+
+### Other projects and references
+
+- **[GuangYiDing/OPPO-Pad-Mini-macOS-Release](https://github.com/GuangYiDing/OPPO-Pad-Mini-macOS-Release)** — system engineering and interaction references: touch control center / Liquid Glass virtual keyboard / custom lock screen, native multi-rate `TimingElements`, 4-slice parallel ISP, OLED DSI ULPS, USB-C OTG safety policy, `DarwinBoot` per-device identity, PMIC SDAM boot guard, dual-boot layout and documentation structure.
+- **[lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)** and **[mccding/Snapdragon8Elite-Hackintosh](https://github.com/mccding/Snapdragon8Elite-Hackintosh)** — Snapdragon macOS porting, sandbox compatibility and peripheral debugging references.
+- **[ianchb/xiaomi-mipps-auth](https://github.com/ianchb/xiaomi-mipps-auth)** — Xiaomi Mi-PPS 67 W charging authentication protocol reference.
+- **[ianchb/sm8550-mainline](https://github.com/ianchb/sm8550-mainline)** — SM8550 mainline DTS facts used by the SoC kit and board DTS.
+- **Qualcomm / Linux kernel / Mesa Turnip / Apple open-source releases** — baseband, IPA, WCN7850, Adreno and XNU/IOKit reference headers and drivers; `IOHIDFamily`, `IOStorageFamily`, `AvailabilityVersions`, `libplatform`, `libdispatch` and `libpthread` sources pinned in [unixnu.lock](unixnu.lock).
+- **Xiph.Org RNNoise** and **Mbed TLS** — voice/microphone noise suppression data in `hal/rnnoise` and the AppleAuthStore/Anisette compatibility build inputs.
+- **[UniXNU/Ath12kWifi](https://github.com/UniXNU/Ath12kWifi)**, **[UniXNU/QcaBluetooth](https://github.com/UniXNU/QcaBluetooth)**, **[UniXNU/QcomDwc3](https://github.com/UniXNU/QcomDwc3)**, **[UniXNU/QcomIris](https://github.com/UniXNU/QcomIris)**, **[UniXNU/QcomCamera](https://github.com/UniXNU/QcomCamera)**, **[UniXNU/ShengUfs](https://github.com/UniXNU/ShengUfs)**, **[UniXNU/ShengHidInput](https://github.com/UniXNU/ShengHidInput)**, **[UniXNU/NativeTouchID](https://github.com/UniXNU/NativeTouchID)**, **[UniXNU/ShengNovatekTouch](https://github.com/UniXNU/ShengNovatekTouch)** and **[UniXNU/ShengPreflight](https://github.com/UniXNU/ShengPreflight)** — the driver and preflight submodules pinned in this repository.
+
+## Record and license
+
+- Porting record: [porting.toml](porting.toml) (subsystem status, limits, evidence and next actions; rendered by the UniXNU documentation site).
+- License: [BSD-2-Clause-Patent](LICENSE) for this device repository; imported components and submodules retain their own file-level SPDX identifiers and licenses. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+This project is not affiliated with Apple, Qualcomm or Xiaomi. Use at your own risk; keep backups and prefer pure-RAM `fastboot boot` testing.
