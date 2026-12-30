@@ -10,6 +10,27 @@
 
 > **验证级别说明：** 平板基础功能由上游 babylon 移植在真机验证，记录在 [porting.toml](porting.toml) 中。本仓库新增的 SDX70/Mav25 蜂窝栈 **合并自 UniXNU-fuxi，尚未在 babylon 上构建或开机验证**；在记录状态离开 `planned` 之前请视为实验性功能。
 
+## 开发历程
+
+babylon 的早期开发在 [NougatNeo/UniXNU-sheng](https://github.com/NougatNeo/UniXNU-sheng)（原 `niuzicheng666-source/UniXNU-sheng`）进行。其 GitHub Actions 历史从 2026-11-07 到 2026-12-14 共记录 296 次工作流运行：161 次 `package` 构建（42 次成功、102 次失败、17 次取消）和 135 次文档检查。2026-12-30 将其 `main`、`boot-progress-alloc-guard` 与 `touch-fts-clean` 分支合并进本仓库历史，工作树沿用较新的 J3n5en 底座加 UniXNU-fuxi 蜂窝栈。以下时间为 UTC+8，取自这些构建日志、提交记录与移植笔记。
+
+| 时间 | 节点 |
+| --- | --- |
+| 2026-11-07 16:49 | `UniXNU-sheng` fork 完成首笔 babylon 板级配置（`6675ba1`），17:26 触发首次 GitHub Actions 运行。 |
+| 2026-11-09 17:34 | 首次绿色 `package` 构建（`f90bd20`）：将 babylon FDT 编译进 boot image。 |
+| 2026-11-10 23:01 | 预检改为提取原厂 ABL 设备树（`c5c2231`），替换镜像中的本地 DTB 构建。 |
+| 2026-11-11 20:56 | F2FS 收缩到 340 GiB 后根布局迁到 `root_lba=92224000`；package #50（`b87a4cb`，run `43024978579`）产出 `images-27` 与 `installation-seed-27`。 |
+| 2026-11-20 18:15 | 换板恢复后，XNU 平台错误输出补充 ESR/FAR/PC/LR（`58daf93`），启动 panic 可诊断。 |
+| 2026-11-23 03:09 | 构建 `f8f4367` 进入深层 XNU 启动；panic 解码为 GENI I2C `+0x68` 外部中止，`48af3af`（12:22）隔离背光引擎做单变量启动验证。 |
+| 2026-11-25/26 | 两轮 68–69 分钟的 XNU 运行到达 APFS 三卷挂载；构建 `e715b41`（run `45707836210`）验证 BootProgress 启动页与标记。 |
+| 2026-11-27 01:22 | babylon 的 ST FTS2 只读触控探测路径（`bd08d09`、`5eda682`）；触控 bring-up 开始。 |
+| 2026-12-02 00:41 | FTS 电源轨毫伏投票与 TCS 握手诊断（`c278d86`）；2026-12-03 修正状态读取并走 4 MHz FTS2 路径（`49e28e1`）。 |
+| 2026-12-09 01:06 | FTS2 触控事件通过现有 HID 源上报（`2403537`）并按设备树上限缩放坐标（`48b212e`，17:27）；绿色构建 `81670b9`（run `48290559493`，19:21）。 |
+| 2026-12-10 12:40 | GPU ZAP 加载、模块摘要与 Wi-Fi 用户态构建（`09995e5`）；内核命令行控制在 payload 1000 字节限制内（`eb1b9cc`，19:19 绿色）；诊断 ZAP/WaitFence 行 `1ede6ec` 于 2026-12-11（06:30 绿色）。 |
+| 2026-12-13 20:57 | 内嵌 sheng ZAP、恢复显示参数并在 iPadOS 27 上构建 Wi-Fi（`f30df7e`）；绿色构建 `675610c`（run `49120330678`，22:16）。 |
+| 2026-12-14 12:59 | 同步 Ath12kWifi（`61c3fac`、`1846d2d`）、配对 babylon 设备文件、AWDL 电源钩子改为弱默认并修复缓存扫描（`f47c04d`）；最后一次绿色构建 run `49216203888`（13:00）。 |
+| 2026-12-30 | 将 `UniXNU-sheng` 的历史与分支同 `J3n5en/UniXNU-babylon` 底座及 `UniXNU-fuxi` 的 SDX70/Mav25 蜂窝栈合并；重写 README、致谢与仓库说明，并触发新的 CI package 构建。 |
+
 ## 状态
 
 | 功能 | 状态 | 说明 |
@@ -46,6 +67,7 @@
 - **蜂窝（UniXNU/UniXNU-fuxi）：** `QcomSdx70Baseband` 子模块、`package/ModemProbe.cpp` 板级适配、`scripts/build-babylon-runtime.py` 中 `QcomCellularAgent` 构建与 launchd 集成、ADT 基带属性，以及 `patches/xnu-12377/babylon-vmm-present-proc-filter.patch`。
 - **子模块修复：** `drivers/ShengUfs` 从已不可达的 `0f59d3b8` 改到 fuxi 的 `d9cdb02c`，该版本导出 ModemProbe 使用的 `native_ufs_part_find/read`，并仍可干净应用 `scripts/apply-shengufs-root-base.py`。
 - **启动策略：** `package/BootWatchdogPolicy.c` 在 `lite=1` 下保留 `com.apple.CommCenter`、`com.apple.locationd` 和 `com.apple.identityservicesd`。
+- **历史合并：** 将 `NougatNeo/UniXNU-sheng` 在 2026-11-07 至 2026-12-14 的 babylon 开发分支（`main`、`boot-progress-alloc-guard`、`touch-fts-clean`）合并进本仓库历史；工作树仍保持较新的 J3n5en 底座加 fuxi 蜂窝栈，避免旧 sheng 文件覆盖新的 babylon 工作。
 
 ### 蜂窝栈
 
@@ -188,7 +210,7 @@ fastboot reboot
 ### babylon 底座与移植
 
 - **[J3n5en/UniXNU-babylon](https://github.com/J3n5en/UniXNU-babylon)** — 本仓库所基于的完整社区版 babylon 底座，保留了它的全部提交历史；它提供了 iPadOS 27.0.1 与 macOS 27.3 配置、显示/触控/GPU/音频/相机/电源驱动、ABI 夹具、工具、测试与文档。本仓库所有非蜂窝部分的工作均源自于此。
-- **[niuzicheng666-source/UniXNU-sheng](https://github.com/niuzicheng666-source/UniXNU-sheng)**（我们早期的 babylon fork）— babylon 初期移植与 Wi-Fi 扫描修复（`touch-fts-clean` 分支），以及被 J3n5en 底座沿用的文件：`dts/babylon.dts`、`scripts/fetch-babylon-abldtb.py` 与 `scripts/apply-shengufs-root-base.py`。
+- **[NougatNeo/UniXNU-sheng](https://github.com/NougatNeo/UniXNU-sheng)**（原 `niuzicheng666-source/UniXNU-sheng`，我们早期的 babylon fork）— babylon 初期移植与 Wi-Fi 扫描修复（`touch-fts-clean` 分支），以及被 J3n5en 底座沿用的文件：`dts/babylon.dts`、`scripts/fetch-babylon-abldtb.py` 与 `scripts/apply-shengufs-root-base.py`。它的 babylon 分支与 296 次 Actions 运行历史保存在本仓库的合并历史中。
 - **[UniXNU/UniXNU-fuxi](https://github.com/UniXNU/UniXNU-fuxi)** — UniXNU 社区的小米 13（`fuxi`）移植，本仓库移植的全部 SDX70/Mav25 蜂窝栈来源：`QcomSdx70Baseband` 集成、`package/ModemProbe.cpp`、`QcomCellularAgent` 用户态守护进程与 launchd 集成、Mav25 bbfw 预启动暂存、`/baseband` ADT 身份、`modem=1`、vmm-hide 进程过滤补丁，以及可用的 `ShengUfs` pin `d9cdb02c`。
 - **[UniXNU/QcomSdx70Baseband](https://github.com/UniXNU/QcomSdx70Baseband)** — 自包含的 SDX70 MPSS / IPA v5.5 / IMS / CommCenter 桥接与 `QcomCellularAgent`；它进一步致谢了 `ljhhkx529/QcomBaseband` 的前期 QRTR/GLINK 工作。
 

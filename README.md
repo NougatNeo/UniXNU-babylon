@@ -10,6 +10,27 @@ The structured hardware record is [porting.toml](porting.toml); each area carrie
 
 > **Verification levels:** The base tablet features were verified on hardware by the upstream babylon port and are recorded in [porting.toml](porting.toml). The SDX70/Mav25 cellular stack added in this repository is **merged from UniXNU-fuxi and not yet built or booted on babylon**; treat it as experimental until its record moves past `planned`.
 
+## Development milestones
+
+Babylon development started in [NougatNeo/UniXNU-sheng](https://github.com/NougatNeo/UniXNU-sheng) (formerly `niuzicheng666-source/UniXNU-sheng`). Its GitHub Actions history from 2026-11-07 to 2026-12-14 recorded 296 workflow runs: 161 `package` builds (42 succeeded, 102 failed, 17 cancelled) and 135 documentation checks. On 2026-12-30 its `main`, `boot-progress-alloc-guard` and `touch-fts-clean` branches were merged into this repository's history, while the working tree follows the newer J3n5en base plus the UniXNU-fuxi cellular stack. Dates below are UTC+8 and come from those build logs, commits and bring-up notes.
+
+| Date | Milestone |
+| --- | --- |
+| 2026-11-07 16:49 | First babylon board configuration (`6675ba1`) and first GitHub Actions run (17:26) in the `UniXNU-sheng` fork. |
+| 2026-11-09 17:34 | First green `package` build (`f90bd20`): babylon FDT compiled into the boot image. |
+| 2026-11-10 23:01 | Stock ABL device-tree preflight (`c5c2231`) replaces the locally built DTB in the image. |
+| 2026-11-11 20:56 | Root layout moved to `root_lba=92224000` after F2FS is shrunk to 340 GiB; package #50 (`b87a4cb`, run `43024978579`) ships `images-27` and `installation-seed-27`. |
+| 2026-11-20 18:15 | After board recovery, XNU platform-error output adds ESR/FAR/PC/LR (`58daf93`), making boot panics diagnosable. |
+| 2026-11-23 03:09 | Build `f8f4367` reaches deep XNU boot; its panic is decoded to a GENI I2C `+0x68` external abort, and `48af3af` (12:22) isolates the backlight engines for one boot. |
+| 2026-11-25/26 | Two 68–69 minute XNU runs reach APFS three-volume mount; build `e715b41` (run `45707836210`) exercises the BootProgress page and marks. |
+| 2026-11-27 01:22 | ST FTS2 read-only touch probe path for babylon (`bd08d09`, `5eda682`); touch bring-up starts. |
+| 2026-12-02 00:41 | FTS rail votes in millivolts and TCS handshake diagnostics (`c278d86`); the 4 MHz FTS2 path with fixed status read follows on 2026-12-03 (`49e28e1`). |
+| 2026-12-09 01:06 | FTS2 touch events reported through the existing HID source (`2403537`) and scaled to device-tree maxima (`48b212e`, 17:27); green build `81670b9` (run `48290559493`, 19:21). |
+| 2026-12-10 12:40 | GPU ZAP loading, module summaries and Wi-Fi userspace build (`09995e5`); kernel command line kept under the 1000-byte payload limit (`eb1b9cc` green 19:19); diagnostic ZAP/WaitFence row `1ede6ec` follows on 2026-12-11 (06:30 green). |
+| 2026-12-13 20:57 | Sheng ZAP embedded, display arguments restored and Wi-Fi built on iPadOS 27 (`f30df7e`); green build `675610c` (run `49120330678`, 22:16). |
+| 2026-12-14 12:59 | Ath12kWifi sync (`61c3fac`, `1846d2d`), babylon device files paired, weak AWDL power hook and cached-scan fix (`f47c04d`); final green build run `49216203888` at 13:00. |
+| 2026-12-30 | The `UniXNU-sheng` history and branches merge with the `J3n5en/UniXNU-babylon` base plus the `UniXNU-fuxi` SDX70/Mav25 cellular stack; the README, credits and repository notes are rewritten and a new CI package build is triggered. |
+
 ## Status
 
 | Feature | Status | Details |
@@ -46,6 +67,7 @@ This repository is the community babylon base from [J3n5en/UniXNU-babylon](https
 - **Cellular (UniXNU/UniXNU-fuxi):** `QcomSdx70Baseband` submodule, `package/ModemProbe.cpp` board adapter, `scripts/build-babylon-runtime.py` `QcomCellularAgent` build and launchd integration, ADT baseband properties, and `patches/xnu-12377/babylon-vmm-present-proc-filter.patch`.
 - **Submodule fixes:** `drivers/ShengUfs` is moved from the unreachable `0f59d3b8` pin to fuxi's `d9cdb02c`, which exports the `native_ufs_part_find/read` hooks used by ModemProbe and still applies `scripts/apply-shengufs-root-base.py`.
 - **Launch policy:** `package/BootWatchdogPolicy.c` keeps `com.apple.CommCenter`, `com.apple.locationd` and `com.apple.identityservicesd` active under `lite=1`.
+- **History merge:** the 2026-11-07 to 2026-12-14 babylon development branches from `NougatNeo/UniXNU-sheng` (`main`, `boot-progress-alloc-guard`, `touch-fts-clean`) are merged into this repository's history; the tree stays on the newer J3n5en base plus fuxi cellular stack so old sheng files never overwrite newer babylon work.
 
 ### Cellular stack
 
@@ -188,7 +210,7 @@ This port exists because many people and projects shared their work in the open.
 ### Base repository and babylon bring-up
 
 - **[J3n5en/UniXNU-babylon](https://github.com/J3n5en/UniXNU-babylon)** — the complete community babylon base on which this repository is built. Its history is preserved here; it provides the iPadOS 27.0.1 and macOS 27.3 profiles, display/touch/GPU/audio/camera/power drivers, ABI fixtures, tools, tests, and documentation. All non-cellular work in this repository originates there.
-- **[niuzicheng666-source/UniXNU-sheng](https://github.com/niuzicheng666-source/UniXNU-sheng)** (our earlier babylon fork) — initial babylon bring-up and Wi-Fi scan fixes (`touch-fts-clean` branch), including files that J3n5en's base also retained: `dts/babylon.dts`, `scripts/fetch-babylon-abldtb.py`, and `scripts/apply-shengufs-root-base.py`.
+- **[NougatNeo/UniXNU-sheng](https://github.com/NougatNeo/UniXNU-sheng)** (formerly `niuzicheng666-source/UniXNU-sheng`, our earlier babylon fork) — initial babylon bring-up and Wi-Fi scan fixes (`touch-fts-clean` branch), including files that J3n5en's base also retained: `dts/babylon.dts`, `scripts/fetch-babylon-abldtb.py`, and `scripts/apply-shengufs-root-base.py`. Its babylon branches and 296-run Actions history are preserved in this repository's merged history.
 - **[UniXNU/UniXNU-fuxi](https://github.com/UniXNU/UniXNU-fuxi)** — the Xiaomi 13 (`fuxi`) port by the UniXNU community, source of the entire SDX70/Mav25 cellular stack ported here: `QcomSdx70Baseband` integration, `package/ModemProbe.cpp`, the `QcomCellularAgent` userspace daemon and launchd integration, Mav25 bbfw preboot staging, `/baseband` ADT identity, `modem=1`, the vmm-hide process filter patch, and the reachable `ShengUfs` pin `d9cdb02c`.
 - **[UniXNU/QcomSdx70Baseband](https://github.com/UniXNU/QcomSdx70Baseband)** — self-contained SDX70 MPSS / IPA v5.5 / IMS / CommCenter bridge and `QcomCellularAgent`; it in turn credits `ljhhkx529/QcomBaseband` for earlier QRTR/GLINK work.
 

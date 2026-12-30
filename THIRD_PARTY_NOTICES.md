@@ -28,9 +28,10 @@ retain their own SPDX identifiers and upstream licenses.
 
 - [J3n5en/UniXNU-babylon](https://github.com/J3n5en/UniXNU-babylon): this repository is derived
   from it and keeps its full commit history; files from it retain their authors and licenses.
-- [niuzicheng666-source/UniXNU-sheng](https://github.com/niuzicheng666-source/UniXNU-sheng): earlier
-  babylon bring-up fork; `dts/babylon.dts`, `scripts/fetch-babylon-abldtb.py` and
-  `scripts/apply-shengufs-root-base.py` originate there.
+- [NougatNeo/UniXNU-sheng](https://github.com/NougatNeo/UniXNU-sheng) (formerly
+  `niuzicheng666-source/UniXNU-sheng`): earlier babylon bring-up fork; `dts/babylon.dts`,
+  `scripts/fetch-babylon-abldtb.py` and `scripts/apply-shengufs-root-base.py` originate there.
+  Its babylon branches and build history are preserved in this repository's merged history.
 - [qiumochen/UniXNU-zizhan](https://github.com/qiumochen/UniXNU-zizhan) and
   [Chengdong-Yu/UniXNU-pong](https://github.com/Chengdong-Yu/UniXNU-pong): foldable ST FingerTip
   touch handling, reserved-memory/DTS approach and Pong input-stack reference; see
