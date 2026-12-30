@@ -1495,6 +1495,9 @@ extern void sheng_adsp_probe(void);
 extern void sheng_battery_probe(void);
 extern void sheng_audio_probe(void);
 extern void sheng_buttons_probe(void);
+#if !(defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX)
+extern "C" void fuxi_modem_probe(void);   // ModemProbe.cpp: UniXNU-fuxi SDX70 baseband + GNSS LOC (boot-arg modem=1)
+#endif
 extern void sheng_backlight_probe(void);
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 extern "C" void sheng_devauth_probe(void) __attribute__((weak_import));   // macOS builds only (ShengDevauthProbe.cpp), keyboard=1
@@ -1652,6 +1655,9 @@ void native_legacy_display_late_probe(void) {
     if (sheng_dp_probe) sheng_dp_probe();
     sheng_battery_probe();
     sheng_audio_probe();
+#if !(defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX)
+    fuxi_modem_probe();
+#endif
     sheng_buttons_probe();
     sheng_backlight_probe();
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX

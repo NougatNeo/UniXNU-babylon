@@ -831,6 +831,29 @@ board_objects += [Path(line.split(' ', 1)[1]) for line in run(['python3', ROOT /
                                                                     text=True).splitlines() if line.startswith('OBJ ')]
 board_objects += [Path(line.split(' ', 1)[1]) for line in run(['python3', ROOT / 'scripts/build-qca-bluetooth.py', BLUETOOTH,
     board_dir / 'qca-bluetooth', '--tree', ROOT], text=True).splitlines() if line.startswith('OBJ ')]
+# SDX70/Mav25 baseband + CommCenter bridge (UniXNU/QcomSdx70Baseband, merged from UniXNU-fuxi), iPadOS only.
+if not MACOS:
+    BASEBAND = Path(os.environ.get('QCOM_SDX70_DIR') or (DEVICE / 'drivers/QcomSdx70Baseband'
+                    if (DEVICE / 'drivers/QcomSdx70Baseband').is_dir() else ROOT / 'drivers/QcomSdx70Baseband'))
+    require((BASEBAND / 'include/QcomSdx70Baseband.h').is_file(), 'QcomSdx70Baseband module directory (git submodule)')
+    BB_OUT = board_dir / 'baseband'
+    BB_OUT.mkdir(exist_ok=True)
+    bb_flags = ('-DCBS_CHIP_ID=0x001F30E1u', '-I', str(BASEBAND / 'include'), '-I', str(BASEBAND / 'transport'),
+                '-I', str(BASEBAND / 'ipa'), '-I', str(BASEBAND / 'commcenter'), '-I', str(BASEBAND / 'ims'),
+                '-I', str(KITS), '-I', str(ROOT / 'kits/ArmSmmu4K'), '-Wno-error', '-w')
+    compile_cpp(BASEBAND / 'transport/QcomSdx70Mpss.cpp', BB_OUT / 'QcomSdx70Mpss.o', bb_flags)
+    compile_cpp(BASEBAND / 'commcenter/coachz_baseband.cpp', BB_OUT / 'coachz_baseband.o', bb_flags)
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+         '--globalize-symbol=__GLOBAL__sub_I_coachz_baseband.cpp',
+         BB_OUT / 'coachz_baseband.o', BB_OUT / 'coachz_baseband.late.o'])
+    compile_cpp(KITS / 'ModemProbe.cpp', BB_OUT / 'ModemProbe.o', bb_flags)
+    bb_objects = [BB_OUT / 'QcomSdx70Mpss.o', BB_OUT / 'coachz_baseband.late.o', BB_OUT / 'ModemProbe.o']
+    for bb_src in (BASEBAND / 'transport/QcomQrtr.c', BASEBAND / 'transport/QcomRmtfs.c',
+                   BASEBAND / 'transport/QcomTftp.c', BASEBAND / 'ipa/QcomIpaSmmu.c'):
+        bb_dst = BB_OUT / ('sdx70_' + bb_src.stem + '.o')
+        compile_c(bb_src, bb_dst, extra=bb_flags + ('-DKERNEL=1',))
+        bb_objects.append(bb_dst)
+    board_objects += bb_objects
 input_objects += board_objects
 # USB device mode: the native SM8550 subclass of the original AppleUSBXDCI of this fileset.
 usb_abi = json.loads(Path(__file__).resolve().with_name(f'usb-xdci-{BUILD}.json').read_text())
@@ -1336,6 +1359,11 @@ sources += [Path(item['path']) for item in stock_report['inputs']]
 if stock_manifest:
     sources += [Path(stock_manifest).resolve()]
 sources += [USB / 'QcomDwc3.cpp', USB / 'QcomEusb2Phy.h', USB / 'QcomQmpUsb3.h', USB / 'QcomUcsi.h', KITS / 'BabylonUsbOtg.h', ROOT / f'scripts/usb-xdci-{BUILD}.json', ROOT / f'scripts/usb-xhci-{BUILD}.json']
+if not MACOS:
+    sources += [KITS / 'ModemProbe.cpp', BASEBAND / 'include/QcomSdx70Baseband.h',
+                BASEBAND / 'transport/QcomSdx70Mpss.cpp', BASEBAND / 'transport/QcomQrtr.c',
+                BASEBAND / 'transport/QcomRmtfs.c', BASEBAND / 'transport/QcomTftp.c',
+                BASEBAND / 'ipa/QcomIpaSmmu.c', BASEBAND / 'commcenter/coachz_baseband.cpp']
 
 
 def source_name(path):

@@ -28,11 +28,12 @@ static const char policy_watchdogd[] __attribute__((section("__DATA_CONST,__cons
 // cycle of synchronous XPC waits. A disabled job makes its Mach service lookups fail instead of hang.
 // disable-jobs=<label>[,<label>...] (restricted label characters, bounded length).
 static const char policy_tail[] __attribute__((section("__DATA_CONST,__const"))) = "</dict></plist>\n";
-// lite=1: jobs that only reach for the network, iCloud or the photo library and have nothing to do on this tablet (no radios, no accounts),
-// all of which start at the first boot of a fresh Data and compete with SpringBoard for the CPU and for memory. The first three are the
-// cycle of synchronous XPC waits the isolation work found. Labels are the ones in the target's own LaunchDaemons.
+// lite=1: jobs that only reach for the network, iCloud or the photo library and have nothing to do on this tablet (no accounts),
+// all of which start at the first boot of a fresh Data and compete with SpringBoard for the CPU and for memory. Labels are the ones in
+// the target's own LaunchDaemons. com.apple.locationd, com.apple.CommCenter and com.apple.identityservicesd stay enabled: the cellular
+// merge from UniXNU-fuxi (boot-arg modem=1, SDX70/Mav25 baseband) needs CommCenter, GNSS locationd and identityservicesd, as fuxi's
+// launch policy keeps them active.
 static const char lite_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
- "com.apple.identityservicesd,com.apple.locationd,com.apple.CommCenter,"
  "com.apple.photoanalysisd,com.apple.mediaanalysisd,com.apple.mediastream.mstreamd,com.apple.icloud.searchpartyd,"
  "com.apple.findmy.findmybeaconingd,com.apple.financed,com.apple.softwareupdateservicesd,"
  "com.apple.ndoagent,com.apple.biomesyncd,com.apple.email.maild,com.apple.amsengagementd,com.apple.adid,com.apple.eyereliefd,"

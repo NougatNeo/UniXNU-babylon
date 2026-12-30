@@ -1707,3 +1707,26 @@ reference = "PORTING_NOTES.md"
 revision = "165d6d2b608838d2e9128447983b54a99214488e"
 command = "sysctl -n kern.unixnu_babylon_uvc"
 result = "On Xiaomi MIX Fold 3 (babylon) RC9 cold boot from boot_a: Virtual UVC 1.1 reaches stage=11 with ports=3 devs=3 pipes=6 ctrl=33/33, exposing Rear Main, Rear Ultrawide, and Fold-Following Front cameras natively to Apple UVCAssistant."
+
+[[area]]
+id = "cellular"
+status = "planned"
+components = ["QcomSdx70Baseband"]
+paths = ["package/ModemProbe.cpp", "package/LegacyDisplayProbe.cpp", "package/BootWatchdogPolicy.c", "scripts/build-gop-legacy-display-27.py", "scripts/build-babylon-runtime.py", "patches/xnu-12377/babylon-vmm-present-proc-filter.patch", "patches/xnu-12377/series", "board.toml", ".gitmodules", "drivers/QcomSdx70Baseband"]
+inputs = ["UniXNU/QcomSdx70Baseband at 2aeb17b93d1c49c1b42f7a1ff962a55d457f639e (SDX70 MPSS, IPA v5.5, RMTFS/TFTP, Mav25 CommCenter bridge and QcomCellularAgent).", "Cellular stack ported from UniXNU/UniXNU-fuxi onto the UniXNU-babylon (J3n5en) base; UniXNU-fuxi is credited in the source headers and commit message."]
+configuration = ["boot-arg modem=1 runs fuxi_modem_probe() from ModemProbe.cpp after AudioProbe; the probe is idle when modem is absent, so macOS builds skip the baseband objects.", "ADT adds /chosen coachz-baseband=1 and xigua-uim-reprovision=1, /product baseband-chipset=mav25, and /baseband (mav25, chip-id 0x001F30E1, class 3, pcie, 2 SIM slots).", "payload.runtime.cellular=true with scripts/build-babylon-runtime.py compiles QcomCellularAgent.mm into the addon as /usr/libexec/babylon-cellular (org.unixnu.babylon.cellular, LaunchDaemon merged into the launchd cache) and stages bbfw/apticket.der from build_unsigned_im4m.", "Device patch series patches/xnu-12377 adds babylon-vmm-present-proc-filter.patch (ported from UniXNU-fuxi, fuxi-cellular renamed babylon-cellular) so CommCenter, abm-helper, cellularcertd, WirelessRadioManagerd and related daemons read kern.hv_vmm_present as 0.", "BootWatchdogPolicy.c keeps com.apple.CommCenter, com.apple.locationd and com.apple.identityservicesd enabled under lite=1."]
+procedure = ["Static checks: python syntax of the build and runtime scripts, board.toml parse, IM4M DER generation, patch format.", "Build the iPadOS 27 image in CI, then follow the build-green ritual before fastboot boot on babylon (daf46b08)."]
+findings = ["The base is J3n5en/UniXNU-babylon (iPadOS 27 profile, macOS 27.3 override, NativeMetal); only the cellular stack is added from UniXNU-fuxi, with unrelated fuxi board code left out.", "The base pinned ShengUfs at 0f59d3b8b4ae3a8dfd3620caab31e2b53bb8eb8a, which is unreachable on UniXNU/ShengUfs (422/404); the merge pins fuxi's reachable d9cdb02ce0f9a601224612cbbc791dc71c101801, which exports native_ufs_part_find/read used by ModemProbe and still applies scripts/apply-shengufs-root-base.py.", "ModemProbe provides a weak fuxi_audio_voice_callbacks default returning nullptr; the sheng AudioProbe does not define the VCPM voice routing callbacks, so voice calls start without audio routing until that adapter is ported.", "The QcomCellularAgent extracts /usr/standalone/update/Mav25.Release.bbfw from the mounted iPadOS 27.0.1 (24A446) OS image; whether that iPad17,3 image ships the file has not been verified on hardware."]
+completion = ["Baseband driver and ModemProbe compile in the iPadOS 27 kernel archive, the addon carries babylon-cellular, launchd starts it, and on hardware CommCenter sees the Mav25 baseband."]
+limits = ["Not yet built or run on hardware; only local static checks are done.", "Voice call audio routing (QcomCs35l41Audio callbacks) is not wired; calls have no voice audio until it is ported."]
+next_action = ["Push the merge branch, run the package workflow, and boot-test on babylon with the usual ZAP/boot.img check."]
+
+[[area.evidence]]
+kind = "source"
+reference = "package/ModemProbe.cpp"
+result = "Board adapter ported from UniXNU-fuxi/package/ModemProbe.cpp: UFS EFS RMTFS/TFTP preload, Mav25 CommCenter startup and GNSS LOC, with the VCPM voice callbacks behind a weak default."
+
+[[area.evidence]]
+kind = "source"
+reference = "scripts/build-babylon-runtime.py"
+result = "Device runtime tool based on core build-boot-runtime.py with fuxi's QcomCellularAgent build, bbfw staging and launchd cache merge."
