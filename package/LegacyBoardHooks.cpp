@@ -77,7 +77,7 @@ extern "C" int native_legacy_dpu_direct_control(int set, int value) {
     return __atomic_load_n(&gDpuDirectMode, __ATOMIC_ACQUIRE);
 }
 
-extern "C" __attribute__((weak)) int native_legacy_dpu_pcc_diag(char *buf, size_t cap) {
+extern "C" __attribute__((weak, visibility("hidden"))) int native_legacy_dpu_pcc_diag(char *buf, size_t cap) {
     if (!buf || cap == 0u) return -1;
     static const char kUnavailable[] = "unavailable\n";
     size_t i = 0;
@@ -86,26 +86,26 @@ extern "C" __attribute__((weak)) int native_legacy_dpu_pcc_diag(char *buf, size_
     return 0;
 }
 
-extern "C" __attribute__((weak)) int native_legacy_dpu_pcc_control(const char *cmd) {
+extern "C" __attribute__((weak, visibility("hidden"))) int native_legacy_dpu_pcc_control(const char *cmd) {
     (void)cmd;
     return -19; // ENODEV: no PCC test control in this build
 }
 
-extern "C" __attribute__((weak)) size_t native_ufs_hw_diag_text(char *buf, size_t cap) {
+extern "C" __attribute__((weak, visibility("hidden"))) size_t native_ufs_hw_diag_text(char *buf, size_t cap) {
     if (buf && cap) buf[0] = '\0';
     return 0;
 }
 
-extern "C" __attribute__((weak)) int babylon_usb_otg_control(const char *cmd) {
+extern "C" __attribute__((weak, visibility("hidden"))) int babylon_usb_otg_control(const char *cmd) {
     (void)cmd;
     return -1;
 }
 
-extern "C" __attribute__((weak)) size_t babylon_usb_otg_format_status(char *out, size_t cap) {
+extern "C" __attribute__((weak, visibility("hidden"))) size_t babylon_usb_otg_format_status(char *out, size_t cap) {
     if (out && cap) out[0] = '\0';
     return 0;
 }
 
-extern "C" __attribute__((weak)) int babylon_usb_otg_is_active(void) {
+extern "C" __attribute__((weak, visibility("hidden"))) int babylon_usb_otg_is_active(void) {
     return 0;
 }
