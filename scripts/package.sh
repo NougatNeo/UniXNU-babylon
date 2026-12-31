@@ -279,6 +279,13 @@ if [ -f "$GOP_COLOR_PATCH" ] && [ -f "$ROOT/drivers/GopFramebuffer/NativeDpuBack
   python3 "$GOP_COLOR_PATCH" "$ROOT/drivers/GopFramebuffer"
 fi
 
+# Pinned XnuPrelink expects native __DATA_CONST to fit before the first
+# retained kext constant; defer it to a root mapping when the kernel grows.
+XNUPRELINK_PATCH="$DEVICE/scripts/apply-xnuprelink-data-const.py"
+if [ -f "$XNUPRELINK_PATCH" ] && [ -f "$ROOT/kits/XnuPrelink/fileset_layout.py" ]; then
+  python3 "$XNUPRELINK_PATCH" "$ROOT/kits/XnuPrelink"
+fi
+
 # Prepare Ath12kWifi upstream Linux driver sources when Wi-Fi is enabled.
 WIFI_FETCH="$DEVICE/drivers/Ath12kWifi/tools/fetch-sources.py"
 if [ "$NO_DEPS" = 0 ] && [ -f "$WIFI_FETCH" ]; then

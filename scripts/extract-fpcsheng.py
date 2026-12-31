@@ -190,50 +190,68 @@ def find_manifest(start: Path = Path.cwd()) -> Path | None:
     return None
 
 
-def verify_manifest(output: bytes) -> tuple[bool, str]:
+def target_ta_name() -> str:
+    manifest_path = find_manifest()
+    if manifest_path is not None:
+        import json
+
+        files = json.loads(manifest_path.read_text()).get("files", {})
+        names = [name for name in files if name.lower() != "keymint.mbn"]
+        if len(names) == 1:
+            return names[0]
+    return "fpcsheng.mbn"
+
+
+def verify_manifest(output: bytes, name: str | None = None) -> tuple[bool, str]:
     manifest_path = find_manifest()
     if manifest_path is None:
         return False, "manifest.json not found; skipped stock hash verification"
     import json
 
     manifest = json.loads(manifest_path.read_text())
-    entry = manifest.get("files", {}).get("fpcsheng.mbn")
+    name = name or target_ta_name()
+    entry = manifest.get("files", {}).get(name)
     if not isinstance(entry, dict):
-        raise ExtractError(f"{manifest_path}: no fpcsheng.mbn entry")
+        raise ExtractError(f"{manifest_path}: no {name} entry")
     digest = hashlib.sha256(output).hexdigest()
     allowed = [entry.get("sha256", "")] + list(entry.get("alt_sha256", []))
     if len(output) != entry.get("bytes") or digest not in allowed:
         raise ExtractError(
-            f"reconstructed fpcsheng.mbn does not match {manifest_path} "
+            f"reconstructed {name} does not match {manifest_path} "
             f"(size {len(output)}, sha256 {digest})"
         )
     return True, f"matches {manifest_path}"
 
 
-def extract(image_path: Path) -> bytes:
+def extract(image_path: Path, name: str | None = None) -> bytes:
+    ta_name = name or target_ta_name()
+    prefix = ta_name[:-4] if ta_name.lower().endswith(".mbn") else ta_name
+    segments_prefix = prefix + ".b"
     fat = Fat16Image(image_path)
     try:
         files = {}
         for full_path, cluster, size in fat.list_files():
             base = full_path.rsplit("/", 1)[-1].lower()
-            if base == "fpcsheng.mdt" or (base.startswith("fpcsheng.b") and len(base) == 12 and base[10:].isdigit()):
+            if base == prefix + ".mdt" or (base.startswith(segments_prefix) and
+                                           len(base) == len(segments_prefix) + 2 and
+                                           base[len(segments_prefix):].isdigit()):
                 if base in files:
                     raise ExtractError(f"duplicate {base} in FAT image")
                 files[base] = (full_path, cluster, size)
 
-        if "fpcsheng.mdt" not in files:
-            raise ExtractError("fpcsheng.mdt not found in NON-HLOS.bin")
-        _, cluster, size = files["fpcsheng.mdt"]
+        if prefix + ".mdt" not in files:
+            raise ExtractError(f"{prefix}.mdt not found in NON-HLOS.bin")
+        _, cluster, size = files[prefix + ".mdt"]
         mdt = fat.read_clusters(cluster, size)
 
         if len(mdt) < 64 or mdt[:4] != b"\x7fELF" or mdt[4] != 2 or mdt[5] != 1:
-            raise ExtractError("fpcsheng.mdt is not a 64-bit little-endian ELF file")
+            raise ExtractError(f"{prefix}.mdt is not a 64-bit little-endian ELF file")
         (e_type, e_machine, e_version, e_entry, e_phoff, e_shoff, e_flags,
          e_ehsize, e_phentsize, e_phnum) = struct.unpack_from("<HHIQQQIHHH", mdt, 16)
         if e_machine != 183 or e_phentsize != 56 or e_phnum == 0:
-            raise ExtractError("unexpected fpcsheng.mdt ELF header")
+            raise ExtractError(f"unexpected {prefix}.mdt ELF header")
         if e_phoff + e_phnum * e_phentsize > len(mdt):
-            raise ExtractError("fpcsheng.mdt program headers are truncated")
+            raise ExtractError(f"{prefix}.mdt program headers are truncated")
 
         headers = []
         for index in range(e_phnum):
@@ -244,23 +262,23 @@ def extract(image_path: Path) -> bytes:
 
         output_size = max(offset + filesz for offset, filesz in headers)
         if output_size <= 0 or output_size > 512 * 1024 * 1024:
-            raise ExtractError(f"unreasonable fpcsheng.mbn size {output_size}")
+            raise ExtractError(f"unreasonable {ta_name} size {output_size}")
         output = bytearray(output_size)
 
         for index, (p_offset, p_filesz) in enumerate(headers):
             if p_filesz == 0:
                 continue
-            name = f"fpcsheng.b{index:02d}"
-            if name not in files:
-                raise ExtractError(f"missing split TA segment {name}")
-            _, seg_cluster, seg_size = files[name]
+            segment_name = f"{prefix}.b{index:02d}"
+            if segment_name not in files:
+                raise ExtractError(f"missing split TA segment {segment_name}")
+            _, seg_cluster, seg_size = files[segment_name]
             if seg_size != p_filesz:
-                raise ExtractError(f"{name} size {seg_size} does not match ELF segment size {p_filesz}")
+                raise ExtractError(f"{segment_name} size {seg_size} does not match ELF segment size {p_filesz}")
             segment = fat.read_clusters(seg_cluster, seg_size)
             existing = output[p_offset : p_offset + p_filesz]
             for old, new in zip(existing, segment):
                 if old and old != new:
-                    raise ExtractError(f"overlapping ELF segments disagree at {name}")
+                    raise ExtractError(f"overlapping ELF segments disagree at {segment_name}")
             output[p_offset : p_offset + p_filesz] = segment
 
         return bytes(output)
@@ -287,8 +305,9 @@ def main(argv=None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
 
-    destination = Path.cwd() / "fpcsheng.mbn"
-    temporary = Path.cwd() / ".fpcsheng.mbn.tmp"
+    ta_name = target_ta_name()
+    destination = Path.cwd() / ta_name
+    temporary = Path.cwd() / ("." + ta_name + ".tmp")
     temporary.write_bytes(output)
     temporary.replace(destination)
     digest = hashlib.sha256(output).hexdigest()

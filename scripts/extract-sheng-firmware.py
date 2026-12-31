@@ -17,6 +17,10 @@ DEVICE = Path(os.environ.get('UNIXNU_DEVICE') or ROOT)
 directory = DEVICE / '.cache/firmware/sheng'
 fingerprint_manifest = json.loads((DEVICE / 'firmware/fingerprint/manifest.json').read_text())
 fingerprint_dir = DEVICE / '.cache/firmware/qcom/sm8550/sheng'
+ta_names = [name for name in fingerprint_manifest['files'] if name.lower() != 'keymint.mbn']
+if len(ta_names) != 1:
+    raise SystemExit('Expected one fingerprint TA in firmware/fingerprint/manifest.json')
+fingerprint_ta = ta_names[0]
 
 
 def fingerprint_tas_ready():
@@ -150,18 +154,18 @@ spec = importlib.util.spec_from_file_location('extract_fpcsheng', extractor_path
 extractor = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(extractor)
 try:
-    fpcsheng = extractor.extract(non_hlos_temp)
-    verified, note = extractor.verify_manifest(fpcsheng)
+    ta_bytes = extractor.extract(non_hlos_temp, fingerprint_ta)
+    verified, note = extractor.verify_manifest(ta_bytes, fingerprint_ta)
 except Exception as error:
-    raise SystemExit(f'Failed to extract fpcsheng.mbn from NON-HLOS.bin: {error}')
+    raise SystemExit(f'Failed to extract {fingerprint_ta} from NON-HLOS.bin: {error}')
 if not verified:
-    raise SystemExit(f'fpcsheng.mbn verification failed: {note}')
-fingerprint_partial = fingerprint_dir / '.fpcsheng.mbn.part'
-fingerprint_partial.write_bytes(fpcsheng)
-fingerprint_partial.replace(fingerprint_dir / 'fpcsheng.mbn')
+    raise SystemExit(f'{fingerprint_ta} verification failed: {note}')
+fingerprint_partial = fingerprint_dir / ('.' + fingerprint_ta + '.part')
+fingerprint_partial.write_bytes(ta_bytes)
+fingerprint_partial.replace(fingerprint_dir / fingerprint_ta)
 non_hlos_temp.unlink(missing_ok=True)
-fingerprint_inputs['fpcsheng.mbn'] = {'tar_path': fingerprint_inputs['NON-HLOS.bin']['tar_path'],
-                                      'bytes': len(fpcsheng), 'sha256': hashlib.sha256(fpcsheng).hexdigest()}
+fingerprint_inputs[fingerprint_ta] = {'tar_path': fingerprint_inputs['NON-HLOS.bin']['tar_path'],
+                                      'bytes': len(ta_bytes), 'sha256': hashlib.sha256(ta_bytes).hexdigest()}
 manifest = {'source_url': download['url'], 'archive_bytes': download['bytes'],
             'archive_md5': download['md5'], 'archive_sha256': download['sha256'],
             'gzip_integrity_verified': True, 'selected': selected, 'inventory': inventory,
