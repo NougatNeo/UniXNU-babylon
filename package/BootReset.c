@@ -270,6 +270,7 @@ int boot_reset_bootloader(char *text, unsigned cap) {
   return 99;   // SYSTEM_RESET returned
 }
 
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 static int sdam_read_range(volatile uint32_t *obs, const struct br_arbiter *a, int apid, uint8_t base, uint8_t *buf, unsigned n) {
   for (unsigned i = 0; i < n; ++i) {
     if (br_read8(obs, a, apid, (uint8_t)(base + i), &buf[i])) return -1;
@@ -288,6 +289,8 @@ static int sdam_write_verify_range(volatile uint32_t *obs, volatile uint32_t *ch
   }
   return 0;
 }
+
+#endif
 
 static int sdam_write_verify_byte(volatile uint32_t *obs, volatile uint32_t *chn, const struct br_arbiter *a,
                                   int apid, uint8_t cell, uint8_t val) {
