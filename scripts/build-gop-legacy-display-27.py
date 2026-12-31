@@ -751,7 +751,7 @@ for stem, extra in [('CpuFreqProbe', ()), ('ThermalProbe', ()), ('BoardClock', (
                     ('BluetoothProbe', ('-I', str(BLUETOOTH / 'include'), '-I', str(ROOT / 'kits/Sm8550Platform'))),
                     ('AdspProbe', ('-Oz',)), ('BabylonSensors', ('-Oz',)), ('BabylonModem', ('-Oz',)), ('AudioProbe', audio_extra),
                     ('BacklightProbe', ()), ('DisplayTimingProbe', ()), ('ShengDisplayStandby', ()), ('ShengPanelPower', ()),
-                    ('ShengDpu9Backend', dpu9_extra), ('ShengDp', ('-Oz',)),
+                    ('ShengDpu9Backend', dpu9_extra), ('ShengDp', ('-Oz',)), ('LegacyBoardHooks', ()),
                     ('BatteryProbe', ()), ('KeyboardProbe', ('-Oz',)),
                     *((('QcomDevAuth', ()),) if USE_UPSTREAM_QCOM_DEVAUTH else ()),
                     ('ShengPowerPolicy', ()), ('ShengSleep', ()), ('ShengLed', ()), ('FingerprintProbe', ('-Oz',)),
@@ -854,6 +854,10 @@ if not MACOS:
         compile_c(bb_src, bb_dst, extra=bb_flags + ('-DKERNEL=1',))
         bb_objects.append(bb_dst)
     board_objects += bb_objects
+    # iPadOS: symbols provided by macOS-only board sources (ShengExternalDisplay,
+    # ShengEthernet cellular NIC, BabylonVirtualUvc) resolve to inert defaults here.
+    compile_cpp(KITS / 'IpadLegacyStubs.cpp', board_dir / 'IpadLegacyStubs.o')
+    board_objects.append(board_dir / 'IpadLegacyStubs.o')
 input_objects += board_objects
 # USB device mode: the native SM8550 subclass of the original AppleUSBXDCI of this fileset.
 usb_abi = json.loads(Path(__file__).resolve().with_name(f'usb-xdci-{BUILD}.json').read_text())
@@ -1319,7 +1323,8 @@ for directory in ('include', 'kernel', 'src', 'shim'):
     sources += sorted((IRIS / directory).rglob('*.h')) + sorted((IRIS / directory).glob('*.cpp'))
 sources += [KITS / name for name in ('SmmuBypass.h', 'AppsSmmuLock.h', 'UsbProbe.cpp', 'AppleARMBacklight.cpp',
             'ShengDisplayStandby.cpp', 'ShengDisplayStandby.h', 'ShengPanelPower.cpp', 'ShengPanelPower.h',
-            'ShengDscPps.h', 'ShengDpu9Backend.cpp', 'NativeDpuPcc.h', 'ShengDp.cpp', 'ShengDp.h', 'ShengDpCore.h', 'ShengQmpDpTables.h',
+            'ShengDscPps.h', 'ShengDpu9Backend.cpp', 'NativeDpuPcc.h', 'LegacyBoardHooks.cpp', 'IpadLegacyStubs.cpp',
+            'ShengDp.cpp', 'ShengDp.h', 'ShengDpCore.h', 'ShengQmpDpTables.h',
             'ShengBattery.cpp', 'ShengBattmgr.c', 'ShengBattmgr.h', 'ShengAdc5Gen3.h', 'ShengChargeThermal.h',
             'QcomQrtr.h', 'QcomQrtr.c', 'ShengQrtr.c', 'QcomQshPb.h', 'QcomQshAls.h', 'ShengAls.c',
             'QcomTftpQrtr.h', 'ShengTftp.c', 'QcomFastrpcProto.h', 'QcomFastrpcListener.h')]
