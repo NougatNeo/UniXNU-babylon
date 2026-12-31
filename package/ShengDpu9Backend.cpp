@@ -2502,6 +2502,36 @@ const NativeDpuBackendOps gShengDpu9Ops = {
 
 } // namespace
 
+// Bridge from GopFramebuffer's IOMobileFramebufferLegacy color-matrix vtable
+// slots to the SM8550 DSPP PCC backend.
+extern "C" int sheng_dpu9_set_matrix(uint32_t loc, const void *mat) {
+    if (!mat) return -1;
+    const bool loc9 = (loc == 9u);
+    return dpu9SetColorMatrix(&gDpu9, static_cast<const uint64_t *>(mat), loc9 ? 0u : loc,
+                              loc9 ? native_dpu::kColorMatrixFlagLoc9 : 0u) ? 0 : -1;
+}
+
+extern "C" int sheng_dpu9_get_matrix(uint32_t loc, void *mat) {
+    if (!mat) return -1;
+    (void)loc;
+    uint64_t *out = static_cast<uint64_t *>(mat);
+    if (gDpu9HwLock) hwLock();
+    const native_dpu_pcc::Matrix m = gDpu9.pcc.effectiveMatrix();
+    if (gDpu9HwLock) hwUnlock();
+    for (unsigned idx = 0; idx < 9u; ++idx) {
+        const int64_t q = m.m[idx / 3u][idx % 3u];
+        out[idx] = static_cast<uint64_t>(q * 65536LL);
+    }
+    return 0;
+}
+
+extern "C" int sheng_dpu9_set_swap_matrix(const void *mat, uint32_t func, uint32_t flags) {
+    if (!mat) return -1;
+    const bool loc9 = (func == 9u);
+    return dpu9SetColorMatrix(&gDpu9, static_cast<const uint64_t *>(mat), loc9 ? 0u : func,
+                              loc9 ? (flags | native_dpu::kColorMatrixFlagLoc9) : flags) ? 0 : -1;
+}
+
 #if defined(NATIVE_DPU_HAS_WAKE_COUNTERS)
 extern "C" uint64_t native_dpu_wake_counters(const NativeDpuBackendOps *ops) {
     return ops == &gShengDpu9Ops ? dpu9FrameCounters(ops->context) : 0ull;

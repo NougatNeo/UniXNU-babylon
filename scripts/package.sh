@@ -272,6 +272,13 @@ if [ -f "$UFS_PATCH" ] && [ -d "$DEVICE/drivers/ShengUfs" ]; then
   python3 "$UFS_PATCH" "$DEVICE/drivers/ShengUfs"
 fi
 
+# The pinned GopFramebuffer predates the DPU 9.0 PCC backend hook and the
+# CoreBrightness matrix vtable forwarding; add both in the resolved tree.
+GOP_COLOR_PATCH="$DEVICE/scripts/apply-gop-display-color.py"
+if [ -f "$GOP_COLOR_PATCH" ] && [ -f "$ROOT/drivers/GopFramebuffer/NativeDpuBackend.h" ]; then
+  python3 "$GOP_COLOR_PATCH" "$ROOT/drivers/GopFramebuffer"
+fi
+
 # Prepare Ath12kWifi upstream Linux driver sources when Wi-Fi is enabled.
 WIFI_FETCH="$DEVICE/drivers/Ath12kWifi/tools/fetch-sources.py"
 if [ "$NO_DEPS" = 0 ] && [ -f "$WIFI_FETCH" ]; then

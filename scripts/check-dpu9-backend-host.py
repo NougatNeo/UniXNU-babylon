@@ -27,6 +27,9 @@ def main():
         ORG / 'UniXNU-sm8550-common/kits/Sm8550Platform',
         ORG / 'UniXNU/kits/Sm8550Platform',
     ], 'dpu/Sm8550Dpu9Catalog.h')
+    apply_color = ROOT / 'scripts/apply-gop-display-color.py'
+    if apply_color.is_file():
+        subprocess.run([sys.executable, str(apply_color), str(gop)], check=True)
 
     with tempfile.TemporaryDirectory(prefix='sheng-dpu9-') as td:
         exe = Path(td) / 'sheng_dpu9_backend_host'

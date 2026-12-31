@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Gate C Mac host ASan+UBSan unit test for SM8550 DPU 9.0 Dual-Screen DSPP PCC v4.0
-// (UniXNU/drivers/GopFramebuffer/NativeDpuPcc.h).
-#include "../../UniXNU/drivers/GopFramebuffer/NativeDpuPcc.h"
+// (package/NativeDpuPcc.h).
+#include "../package/NativeDpuPcc.h"
 
 #include <cassert>
 #include <cmath>
