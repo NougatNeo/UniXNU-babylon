@@ -17,8 +17,10 @@
 
 #define BR_DC __attribute__((section("__DATA_CONST,__const")))
 extern volatile uint32_t native_legacy_transfer_calls __attribute__((weak_import));
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 static void babylon_boot_guard_start(void);
 static void babylon_clear_stale_fastboot(void);
+#endif
 
 // Physical windows from the sheng devicetree (spmi@c400000 reg, reg-names core/chnls/obsrvr/cnfg).
 enum {SpmiCore = 0xc400000, SpmiCoreSize = 0x3000, SpmiObsrvr = 0xc440000, SpmiChnls = 0xc500000, SpmiCnfg = 0xc42d000, SpmiCnfgSize = 0x4000};
@@ -356,6 +358,7 @@ int babylon_reboot_target(const char *target_str) {
 
 static volatile uint32_t g_bg_enabled, g_bg_state, g_bg_fails, g_bg_foreign, g_bg_elapsed, g_bg_disarmed;
 
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 static void babylon_bg_write_state(uint8_t state, uint8_t fails, int fallback_hyperos) {
   struct reset_maps m;
   if (open_maps(&m, 1) || m.f.owner != m.a.ee) { unmap_all(&m); return; }
@@ -459,6 +462,8 @@ static void babylon_boot_guard_start(void) {
   thread_t th = NULL;
   if (kernel_thread_start(babylon_bg_thread, NULL, &th) == KERN_SUCCESS) thread_deallocate(th);
 }
+
+#endif
 
 size_t babylon_boot_guard_format_status(char *out, size_t cap) {
   static const char kFmt[] BR_DC = "enabled=%u state=%u fails=%u foreign=%u elapsed_s=%u disarmed=%u";
