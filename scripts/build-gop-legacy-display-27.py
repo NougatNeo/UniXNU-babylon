@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -769,21 +770,145 @@ for stem, extra in [('WifiNet', ('-I', str(WIFI / 'include'))), ('AppleARMBackli
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', f'--globalize-symbol=__GLOBAL__sub_I_{stem}.cpp',
          board_dir / (stem + '.o'), board_dir / (stem + '.late.o')])
     board_objects.append(board_dir / (stem + '.late.o'))
+
+
+def find_kernelcache():
+    for key in ('UNIXNU_KERNELCACHE_DECOMPRESSED', 'UNIXNU_KERNELCACHE'):
+        value = os.environ.get(key)
+        if value and Path(value).is_file():
+            return Path(value)
+    for base in (ROOT, *ROOT.parents):
+        for rel in ('ipsw', 'out/ipsw'):
+            candidate = base / rel / BUILD / 'kernelcache.decompressed'
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def verify_kernelcache_ioa2(kc_path, vtable_va, count, bindings):
+    raw = kc_path.read_bytes()
+    require(struct.unpack_from('<I', raw, 0)[0] == 0xFEEDFACF, f'{kc_path}: 64-bit Mach-O')
+    ncmds = struct.unpack_from('<I', raw, 16)[0]
+    off, segments = 32, []
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from('<II', raw, off)
+        if cmd == 0x19:
+            segments.append(struct.unpack_from('<QQQQ', raw, off + 24))
+        off += size
+
+    def va_to_off(va):
+        for vm, _vs, fo, fs in segments:
+            if vm <= va < vm + fs:
+                return fo + va - vm
+        return None
+
+    vt_off = va_to_off(vtable_va)
+    require(vt_off is not None, f'IOAudio2 vtable {vtable_va:#x} in {kc_path.name}')
+    slots = []
+    for i in range(count):
+        word = struct.unpack_from('<Q', raw, vt_off + i * 8)[0]
+        require(word >> 63 and word >> 48 & 1 and word >> 49 & 3 == 0, f'IOAudio2 vtable slot {i} is an authenticated rebase')
+        slots.append((0xfffffe0007004000 + (word & 0xffffffff), (word >> 32) & 0xffff))
+    for name, va in bindings.items():
+        entry = va_to_off(va)
+        require(entry is not None and struct.unpack_from('<I', raw, entry)[0] == 0xd503245f,
+                f'IOAudio2 binding {name} ({va:#x}) starts with bti c')
+    return slots
+
+
+def vtable_discriminators(lines, symbol):
+    in_vt, divs = False, []
+    for line in lines:
+        s = line.strip()
+        if s.startswith(symbol + ':'):
+            in_vt = True
+            continue
+        if not in_vt:
+            continue
+        if s.startswith('.quad'):
+            m = re.search(r'@AUTH\(ia,(\d+),addr\)', s)
+            if m:
+                divs.append(int(m.group(1)))
+        elif s.startswith('.') or s.endswith(':'):
+            if s.startswith(('.p2align', '.globl', '.weak')):
+                continue
+            if divs:
+                break
+    return divs
+
+
 if USE_NATIVE_IOA2_AUDIO:
     IOA2_OUT = board_dir / 'native-ioa2-audio'
     IOA2_OUT.mkdir(parents=True, exist_ok=True)
+    IOA2_ABI_PATH = Path(__file__).resolve().with_name(f'audio-ioa2-{BUILD}.json')
+    require(IOA2_ABI_PATH.is_file(), f'{IOA2_ABI_PATH.name}: IOAudio2 ABI fixture')
+    ioa2_abi = json.loads(IOA2_ABI_PATH.read_text())
+    require(ioa2_abi['kernelcache_sha256'] == abi['kernelcache_sha256'], 'IOAudio2 fixture of the same collection')
+    require(int(ioa2_abi['collection_slide'], 16) == slide, 'IOAudio2 fixture uses the collection slide')
+    ioa2_vtable = int(ioa2_abi['vtable'], 16)
+    ioa2_slots = [(int(t, 16), int(d, 16)) for t, d in ioa2_abi['slots']]
+    ioa2_bindings = {name: int(va, 16) for name, va in ioa2_abi['bindings'].items()}
+    require(len(ioa2_slots) == 197, 'IOAudio2 vtable has 197 authenticated slots')
+    require(len(ioa2_bindings) == 46 and set(ioa2_abi['binding_slots']) | set(ioa2_abi['aliases']) |
+            {'__ZN14IOAudio2DeviceC2EPK11OSMetaClass', '__ZN14IOAudio2DeviceD2Ev'} == set(ioa2_bindings),
+            'IOAudio2 fixture binds the reviewed 46 entries')
+    for name, index in ioa2_abi['binding_slots'].items():
+        require(0 <= index < len(ioa2_slots) and ioa2_bindings[name] == ioa2_slots[index][0],
+                f'IOAudio2 binding {name} targets its original slot {index}')
+    for alias, target in ioa2_abi['aliases'].items():
+        require(target in ioa2_bindings and ioa2_bindings[alias] == ioa2_bindings[target],
+                f'IOAudio2 alias {alias} targets {target}')
+    kc_path = find_kernelcache()
+    if kc_path is not None:
+        require(sha(kc_path) == ioa2_abi['kernelcache_sha256'], f'IOAudio2 fixture matches {kc_path}')
+        require(verify_kernelcache_ioa2(kc_path, ioa2_vtable, len(ioa2_slots), ioa2_bindings) == ioa2_slots,
+                'IOAudio2 fixture targets match the kernelcache vtable')
     compile_c(IOA2 / 'src/NativeIOA2Core.c', IOA2_OUT / 'NativeIOA2Core.o', extra=('-Oz', '-I', str(IOA2 / 'include')))
     compile_cpp_asm(IOA2 / 'src/NativeIOA2Audio.cpp', IOA2_OUT / 'NativeIOA2Audio.raw.s', ('-Oz', '-I', str(IOA2 / 'include')))
     patch_cmd = ['python3', IOA2 / 'scripts/patch_ioa2_asm.py',
-                 '--in', IOA2_OUT / 'NativeIOA2Audio.raw.s', '--out', IOA2_OUT / 'NativeIOA2Audio.s']
-    kc_env = os.environ.get('UNIXNU_KERNELCACHE_DECOMPRESSED')
-    if kc_env and Path(kc_env).is_file():
-        patch_cmd += ['--kernelcache', Path(kc_env)]
+                 '--in', IOA2_OUT / 'NativeIOA2Audio.raw.s', '--out', IOA2_OUT / 'NativeIOA2Audio.s',
+                 '--vtable-va', hex(ioa2_vtable)]
+    if kc_path is not None:
+        patch_cmd += ['--kernelcache', kc_path]
     run(patch_cmd)
+    require(vtable_discriminators((IOA2_OUT / 'NativeIOA2Audio.s').read_text().splitlines(), '__ZTV16NativeIOA2Device') ==
+            [d for _, d in ioa2_slots], 'NativeIOA2Device vtable diversities match the original IOAudio2Device vtable')
+    thunk_lines = []
+    for name, va in ioa2_bindings.items():
+        runtime = (va + slide) & ((1 << 64) - 1)
+        parts = ', '.join(f'{(runtime >> shift) & 0xffff:#06x}' for shift in (0, 16, 32, 48))
+        if name in ioa2_abi['binding_slots']:
+            index = ioa2_abi['binding_slots'][name]
+            note = f'vt+{index * 8:#x} slot {index} @ {va:#x}'
+        elif name in ioa2_abi['aliases']:
+            note = f'alias of {ioa2_abi["aliases"][name]}'
+        else:
+            note = f'@ {va:#x}'
+        thunk_lines.append(f'// {name} {note}\nIOA2_THUNK {name}, {parts}')
+    (IOA2_OUT / 'IOAudio2Bindings.S').write_text(
+        '// SPDX-License-Identifier: BSD-2-Clause-Patent\n'
+        '// Jump thunks into stock prelinked com.apple.iokit.IOAudio2Family (iOS 27.0.1 24A446).\n'
+        f'// Generated from {IOA2_ABI_PATH.name}: each target is collection slide + unslid kernelcache VM address.\n'
+        '.macro IOA2_THUNK name, lo0, lo16, lo32, lo48\n'
+        '.p2align 2\n'
+        '.globl \\name\n'
+        '\\name:\n'
+        '    bti c\n'
+        '    adrp x16, _vm_kernel_slide@PAGE\n'
+        '    ldr x16, [x16, _vm_kernel_slide@PAGEOFF]\n'
+        '    movz x17, #\\lo0\n'
+        '    movk x17, #\\lo16, lsl #16\n'
+        '    movk x17, #\\lo32, lsl #32\n'
+        '    movk x17, #\\lo48, lsl #48\n'
+        '    add x16, x16, x17\n'
+        '    br x16\n'
+        '.endm\n\n'
+        '.text\n' + '\n'.join(thunk_lines) + '\n')
     run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', IOA2_OUT / 'NativeIOA2Audio.s', '-o', IOA2_OUT / 'NativeIOA2Audio.late.o'])
-    run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', IOA2 / 'abi/ios27-24A446/IOAudio2Bindings.S', '-o', IOA2_OUT / 'IOAudio2Bindings.o'])
+    run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', IOA2_OUT / 'IOAudio2Bindings.S', '-o', IOA2_OUT / 'IOAudio2Bindings.o'])
     board_objects += [IOA2_OUT / 'NativeIOA2Core.o', IOA2_OUT / 'NativeIOA2Audio.late.o', IOA2_OUT / 'IOAudio2Bindings.o']
-    print('Audio: pure-kernel NativeIOA2Audio bound for iPadOS 27 (24A446)')
+    print(f'Audio: pure-kernel NativeIOA2Audio bound for iPadOS 27 (24A446), 46 IOAudio2Device targets verified'
+          + (f' against {kc_path.name}' if kc_path is not None else ''))
 for stem in ('QcomMdt', 'FatVolume', 'QcomQrtr', 'ShengQrtr', 'ShengAls', 'ShengTftp', 'QcomSmem', 'QcomSmp2p', 'QcomGlink', 'QcomQmp', 'QcomRpmh', 'ShengBattmgr', 'ShengChargeAuth',
              'ShengGpr', 'ShengAudioReach', 'ShengCs35l43', 'ShengCs35Halo', 'MhiBoot', 'GeniI2c', 'Wn8030', 'ShengScm') + (('QcomTeeMsg', 'ShengRpmb', 'ShengDevauth') if MACOS else ('LegacyDisplaySupport27',)):
     # Cold graph/DSP-init builders shrink dramatically under -Oz (~19.6 KiB saved in __PRELINK_TEXT).
@@ -1300,7 +1425,7 @@ sources += [KITS / name for name in ('AudioProbe.cpp', 'ShengAudioReach.c', 'She
             'ShengCs35Halo.c', 'ShengCs35Halo.h', 'ShengStockAudio.h')]
 if USE_NATIVE_IOA2_AUDIO:
     sources += [IOA2 / 'include/NativeIOA2Audio.h', IOA2 / 'include/NativeIOA2Core.h', IOA2 / 'include/OriginalIOAudio2ABI.h',
-                IOA2 / 'src/NativeIOA2Core.c', IOA2 / 'src/NativeIOA2Audio.cpp', IOA2 / 'abi/ios27-24A446/IOAudio2Bindings.S',
+                IOA2 / 'src/NativeIOA2Core.c', IOA2 / 'src/NativeIOA2Audio.cpp', ROOT / f'scripts/audio-ioa2-{BUILD}.json',
                 IOA2 / 'scripts/patch_ioa2_asm.py']
 sources += [ROOT / 'scripts/build-qca-bluetooth.py', BLUETOOTH / 'tools/source-lock.json']
 sources += [Path(name) for name in json.loads((board_dir / 'qca-bluetooth/report.json').read_text())['source']]
